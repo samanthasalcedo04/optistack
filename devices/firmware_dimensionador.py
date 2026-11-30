@@ -37,7 +37,12 @@ ECHO_A1 = machine.Pin(36, machine.Pin.IN)
 
 # Sensor de ANCHO derecho (centro)
 TRIG_A2 = machine.Pin(32, machine.Pin.OUT)
-ECHO_A2 = machine.Pin.IN if False else machine.Pin(35, machine.Pin.IN)
+ECHO_A2 = machine.Pin(35, machine.Pin.IN)
+
+# Escáner de Código de Barras MH-ET LIVE V3.0 (UART2: RX2=16 <- TX módulo, TX2=17 -> RX módulo)
+SCANNER_UART = machine.UART(2, baudrate=9600, tx=17, rx=16, timeout=5)
+TRIG_ESCANER_UART = True  # Envía comando de disparo al detectar paquete (compatible con modo continuo)
+CMD_SCAN_TRIGGER = b'\x7E\x00\x08\x01\x00\x02\x01\xAB\xCD'
 
 # =====================================================================
 # PARÁMETROS MECÁNICOS Y CALIBRACIÓN
@@ -124,6 +129,67 @@ def pesar_estatico_pausa(n_lecturas=6):
     if not lecturas:
         return []
     return lecturas
+
+# =====================================================================
+# ESCÁNER DE CÓDIGO DE BARRAS MH-ET LIVE V3.0 (UART2)
+# =====================================================================
+def limpiar_escaner():
+    """Descarta lecturas residuales en el buffer serial antes de un paquete nuevo."""
+    while SCANNER_UART.any():
+        SCANNER_UART.read()
+
+def activar_escaner():
+    """Envía pulso de activación por UART (si está en modo continuo no afecta)."""
+    if TRIG_ESCANER_UART:
+        try:
+            SCANNER_UART.write(CMD_SCAN_TRIGGER)
+        except Exception:
+            pass
+
+def leer_codigo_barras_no_bloqueante(buffer_rx):
+    """
+    Lee bytes disponibles sin bloquear la banda ni los ultrasonidos.
+    Devuelve una lista de códigos completos terminados en \\r o \\n.
+    """
+    codigos = []
+    if SCANNER_UART.any():
+        datos = SCANNER_UART.read()
+        if datos:
+            try:
+                texto = datos.decode("utf-8", "ignore")
+            except Exception:
+                texto = ""
+            buffer_rx[0] += texto
+            while "\r" in buffer_rx[0] or "\n" in buffer_rx[0]:
+                sep_r = buffer_rx[0].find("\r")
+                sep_n = buffer_rx[0].find("\n")
+                if sep_r == -1:
+                    idx = sep_n
+                elif sep_n == -1:
+                    idx = sep_r
+                else:
+                    idx = min(sep_r, sep_n)
+                linea = buffer_rx[0][:idx].strip()
+                buffer_rx[0] = buffer_rx[0][idx + 1:]
+                # Ignorar tramas de confirmación binaria del módulo (~0x02 0x00...)
+                if len(linea) >= 3 and all(32 <= ord(c) <= 126 for c in linea):
+                    codigos.append(linea)
+    return codigos
+
+def seleccionar_codigo_consenso(lista_codigos):
+    """Elige el código de barras más repetido durante las múltiples capturas del tránsito."""
+    if not lista_codigos:
+        return None
+    conteo = {}
+    for c in lista_codigos:
+        conteo[c] = conteo.get(c, 0) + 1
+    mejor_cod = lista_codigos[0]
+    mejor_freq = 0
+    for c, freq in conteo.items():
+        if freq > mejor_freq:
+            mejor_freq = freq
+            mejor_cod = c
+    return mejor_cod
 
 # =====================================================================
 # ULTRASONIDOS HC-SR04
@@ -242,6 +308,8 @@ def main():
     anchos_acumulados  = []
     pesos_acumulados   = []
     pesos_estaticos    = []
+    codigos_acumulados = []
+    buffer_rx_escaner  = [""]
     buffer_tara_vacio  = []
 
     contador_paquete = 1
@@ -269,7 +337,11 @@ def main():
                     anchos_acumulados  = []
                     pesos_acumulados   = []
                     pesos_estaticos    = []
-                    print(">> [PAQUETE #{} DETECTADO] Midiendo dimensiones...".format(contador_paquete))
+                    codigos_acumulados = []
+                    buffer_rx_escaner[0] = ""
+                    limpiar_escaner()
+                    activar_escaner()
+                    print(">> [PAQUETE #{} DETECTADO] Midiendo dimensiones y escaneando código...".format(contador_paquete))
             else:
                 if paquete_activo:
                     consecutivos_vacio += 1
@@ -301,6 +373,12 @@ def main():
                 w = medir_ancho_cm()
                 if w is not None:
                     anchos_acumulados.append(w)
+
+            # Lectura no bloqueante de código de barras mientras el paquete avanza
+            nuevos_codigos = leer_codigo_barras_no_bloqueante(buffer_rx_escaner)
+            if nuevos_codigos:
+                codigos_acumulados.extend(nuevos_codigos)
+                print("   [BARCODE] Captura: {}".format(nuevos_codigos[-1]))
 
         # 4. Fin de paquete (Solo tras 2.5 cm continuos de banda vacía)
         if paquete_activo and consecutivos_vacio >= LECTURAS_VACIO_PARA_CERRAR:
@@ -341,6 +419,12 @@ def main():
                     if w is not None:
                         anchos_acumulados.append(w)
 
+                # Seguir capturando código de barras durante el tránsito por el centro
+                nuevos_codigos = leer_codigo_barras_no_bloqueante(buffer_rx_escaner)
+                if nuevos_codigos:
+                    codigos_acumulados.extend(nuevos_codigos)
+                    print("   [BARCODE TRÁNSITO] Captura: {}".format(nuevos_codigos[-1]))
+
             # ---- CÁLCULOS FINALES ----
             # Altura (H)
             if alturas_acumuladas:
@@ -375,10 +459,14 @@ def main():
 
             if longitud_cm >= 5.0 and altura_cm >= 3.0:
                 volumen_cm3 = round(longitud_cm * ancho_cm * altura_cm, 1)
-                guia_id = "GUIA-AUTO-{:04d}".format(2000 + contador_paquete)
+                codigo_detectado = seleccionar_codigo_consenso(codigos_acumulados)
+                guia_id = codigo_detectado if codigo_detectado else "GUIA-AUTO-{:04d}".format(2000 + contador_paquete)
 
                 print("\n==========================================================")
                 print("  PAQUETE MEDIDO CON ÉXITO [{}]".format(guia_id))
+                print("  - Código    : {} ({} capturas)".format(
+                    codigo_detectado if codigo_detectado else "Sin lectura (Autogenerado)",
+                    len(codigos_acumulados)))
                 print("  - Largo  (L): {:5.1f} cm  (Pasos reales: {})".format(longitud_cm, pasos_reales))
                 print("  - Ancho  (W): {:5.1f} cm  (Muestras: {})".format(ancho_cm, len(anchos_acumulados)))
                 print("  - Alto   (H): {:5.1f} cm  (Muestras: {})".format(altura_cm, len(alturas_acumuladas)))
@@ -411,6 +499,8 @@ def main():
             alturas_acumuladas = []
             anchos_acumulados  = []
             pesos_acumulados   = []
+            codigos_acumulados = []
+            buffer_rx_escaner[0] = ""
 
 if __name__ == "__main__":
     try:
