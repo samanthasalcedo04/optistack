@@ -1,0 +1,202 @@
+"""
+OPTISTACK 3D - RASPBERRY PI EDGE GATEWAY (CONCENTRADOR USB + CLOUD)
+===================================================================
+Arquitectura Edge Computing:
+  1. ESP32 (USB Serial): Envía eventos de entrada (PAQUETE DETECTADO) y
+     mediciones físicas en tiempo real (Largo, Ancho, Alto, Peso) vía TELEMETRY_JSON.
+  2. Escáner MH-ET LIVE V3.0 (USB): Conectado directo por cable micro-USB a la
+     Raspberry Pi (soporta modo USB Virtual COM / Serial y modo teclado USB HID).
+  3. Fusión y Envío a Azure: La Raspberry Pi captura múltiples lecturas del código
+     mientras el paquete cruza el túnel, fusiona el código real con las dimensiones
+     del ESP32 y publica el paquete en OptiStack (Microsoft Azure).
+"""
+
+import os
+import sys
+import time
+import json
+import glob
+import threading
+from collections import Counter
+
+import httpx
+import serial
+
+# =====================================================================
+# CONFIGURACIÓN DEL GATEWAY RASPBERRY PI
+# =====================================================================
+# Endpoint en la nube de OptiStack (Azure App Service)
+OPTISTACK_API_URL = os.getenv(
+    "OPTISTACK_API_URL",
+    "https://app-optistack-1086.azurewebsites.net/api/stowage/telemetry/package",
+)
+DEFAULT_AGENCY_ID = os.getenv("OPTISTACK_DEFAULT_AGENCY", "AG-TRU-01")
+
+# Puertos USB en Raspberry Pi Linux (si se dejan en None, los autodetecta)
+ESP32_SERIAL_PORT = os.getenv("ESP32_PORT", None)        # Ej: "/dev/ttyUSB0"
+SCANNER_SERIAL_PORT = os.getenv("SCANNER_PORT", None)    # Ej: "/dev/ttyACM0" (si está en USB-COM)
+BAUD_ESP32 = 115200
+BAUD_SCANNER = 9600
+
+
+def autodetectar_puertos():
+    """Detecta puertos USB seriales disponibles en Raspberry Pi (/dev/ttyUSB* y /dev/ttyACM*)."""
+    puertos_usb = sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*"))
+    return puertos_usb
+
+
+class BarcodeCaptureManager:
+    """
+    Gestiona la ventana de captura múltiple del escáner USB conectado a la Raspberry Pi.
+    Cuando el ESP32 detecta entrada de paquete, abre la ventana; cuando termina el tránsito,
+    devuelve el código más repetido (consenso).
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.ventana_activa = False
+        self.capturas = []
+
+    def abrir_ventana(self):
+        with self._lock:
+            self.ventana_activa = True
+            self.capturas = []
+
+    def registrar_codigo(self, codigo: str):
+        codigo = codigo.strip()
+        if len(codigo) < 3:
+            return
+        with self._lock:
+            if self.ventana_activa:
+                self.capturas.append(codigo)
+                print(f"   🏷️ [RPi USB Scanner] Captura registrada: {codigo}")
+
+    def cerrar_y_obtener_consenso(self) -> str | None:
+        with self._lock:
+            self.ventana_activa = False
+            if not self.capturas:
+                return None
+            # Consenso: elige el código leído mayor cantidad de veces
+            mas_comun, freq = Counter(self.capturas).most_common(1)[0]
+            print(f"   ✅ [RPi Consenso] Código '{mas_comun}' ({freq}/{len(self.capturas)} lecturas)")
+            return mas_comun
+
+
+def hilo_escaner_usb_serial(port: str, manager: BarcodeCaptureManager, stop_event: threading.Event):
+    """Lee el escáner MH-ET LIVE V3.0 conectado por cable micro-USB en modo Virtual COM."""
+    print(f"[RPi] Escuchando escáner USB-Serial en {port}...")
+    try:
+        with serial.Serial(port, BAUD_SCANNER, timeout=0.2) as ser:
+            while not stop_event.is_set():
+                linea = ser.readline().decode("utf-8", errors="ignore").strip()
+                if linea:
+                    manager.registrar_codigo(linea)
+    except Exception as e:
+        print(f"[WARN] Hilo escáner USB-Serial detenido ({port}): {e}")
+
+
+def hilo_escaner_usb_hid(manager: BarcodeCaptureManager, stop_event: threading.Event):
+    """
+    Lee el escáner conectado por cable micro-USB en modo teclado USB HID (Plug & Play por defecto).
+    Nota: El foco de la terminal donde corre este script recibe las teclas del escáner + Enter.
+    """
+    print("[RPi] Modo teclado USB HID activo (escanea directo a esta terminal)...")
+    while not stop_event.is_set():
+        try:
+            linea = sys.stdin.readline()
+            if not linea:
+                time.sleep(0.1)
+                continue
+            codigo = linea.strip()
+            if codigo:
+                manager.registrar_codigo(codigo)
+        except Exception:
+            time.sleep(0.1)
+
+
+def enviar_a_azure(payload: dict):
+    """Envía la telemetría fusionada (Dimensiones ESP32 + Código USB RPi) a OptiStack Azure."""
+    try:
+        with httpx.Client(timeout=8.0) as client:
+            resp = client.post(OPTISTACK_API_URL, json=payload)
+            if resp.status_code in (200, 201):
+                data = resp.json()
+                print(f"☁️  [AZURE OK] Paquete {payload['GuideID']} estibado en la nube -> Map {data.get('StowageMapID')}")
+            else:
+                print(f"⚠️  [AZURE HTTP {resp.status_code}] {resp.text[:180]}")
+    except Exception as e:
+        print(f"❌ [ERROR RED AZURE] No se pudo enviar {payload['GuideID']}: {e}")
+
+
+def main():
+    print("==========================================================")
+    print("   OptiStack 3D - Raspberry Pi Edge Gateway (USB + Cloud) ")
+    print("==========================================================")
+
+    puertos = autodetectar_puertos()
+    print(f"[RPi] Puertos USB detectados: {puertos}")
+
+    esp_port = ESP32_SERIAL_PORT or (puertos[0] if puertos else None)
+    if not esp_port:
+        print("[ERROR] No se encontró el ESP32 conectado por USB (/dev/ttyUSB* o /dev/ttyACM*).")
+        return
+
+    # Si hay un segundo puerto serial USB, asumir que el escáner está en modo Virtual COM;
+    # si no, usar modo teclado USB HID (el modo de fábrica del cable micro-USB).
+    scanner_port = SCANNER_SERIAL_PORT or (puertos[1] if len(puertos) > 1 else None)
+
+    manager = BarcodeCaptureManager()
+    stop_event = threading.Event()
+
+    if scanner_port:
+        t_scan = threading.Thread(
+            target=hilo_escaner_usb_serial, args=(scanner_port, manager, stop_event), daemon=True
+        )
+    else:
+        t_scan = threading.Thread(
+            target=hilo_escaner_usb_hid, args=(manager, stop_event), daemon=True
+        )
+    t_scan.start()
+
+    print(f"[RPi] Conectado a ESP32 en {esp_port} ({BAUD_ESP32} bps). Esperando paquetes...\n")
+
+    try:
+        with serial.Serial(esp_port, BAUD_ESP32, timeout=0.5) as esp_ser:
+            while True:
+                raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
+                if not raw_line:
+                    continue
+
+                print(f"[ESP32] {raw_line}")
+
+                # 1. Cuando el sensor de longitud/altura detecta un paquete -> abre ventana de escaneo USB
+                if "PAQUETE #" in raw_line and "DETECTADO" in raw_line:
+                    manager.abrir_ventana()
+
+                # 2. Cuando el ESP32 emite el JSON de medidas -> fusionar con el código USB y enviar a Azure
+                elif raw_line.startswith("TELEMETRY_JSON:"):
+                    json_str = raw_line.split("TELEMETRY_JSON:", 1)[1].strip()
+                    try:
+                        payload = json.loads(json_str)
+                    except json.JSONDecodeError:
+                        print("[WARN] JSON inválido recibido desde ESP32.")
+                        continue
+
+                    codigo_usb = manager.cerrar_y_obtener_consenso()
+                    if codigo_usb:
+                        payload["GuideID"] = codigo_usb
+
+                    payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
+                    payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
+
+                    print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
+                    enviar_a_azure(payload)
+
+    except KeyboardInterrupt:
+        print("\n[RPi] Gateway detenido por el usuario.")
+    finally:
+        stop_event.set()
+
+
+if __name__ == "__main__":
+    main()
