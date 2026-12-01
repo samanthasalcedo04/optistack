@@ -48,12 +48,13 @@ def autodetectar_puertos():
 class BarcodeCaptureManager:
     """
     Gestiona la ventana de captura múltiple del escáner USB conectado a la Raspberry Pi.
-    Cuando el ESP32 detecta entrada de paquete, abre la ventana; cuando termina el tránsito,
-    devuelve el código más repetido (consenso).
+    Soporta códigos de longitud variable (7, 8, 10, 15+ dígitos/caracteres) y filtra
+    lecturas parciales ("a la mitad") priorizando códigos completos que contengan subcadenas.
     """
 
-    def __init__(self):
+    def __init__(self, min_len: int = 6):
         self._lock = threading.Lock()
+        self.min_len = min_len
         self.ventana_activa = False
         self.capturas = []
 
@@ -63,23 +64,38 @@ class BarcodeCaptureManager:
             self.capturas = []
 
     def registrar_codigo(self, codigo: str):
-        codigo = codigo.strip()
-        if len(codigo) < 3:
+        # Conservar solo caracteres válidos de guía (letras, números, guiones)
+        limpio = "".join(c for c in codigo.strip() if c.isalnum() or c in "-_")
+        if len(limpio) < self.min_len:
             return
         with self._lock:
             if self.ventana_activa:
-                self.capturas.append(codigo)
-                print(f"   🏷️ [RPi USB Scanner] Captura registrada: {codigo}")
+                self.capturas.append(limpio)
+                print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
 
     def cerrar_y_obtener_consenso(self) -> str | None:
         with self._lock:
             self.ventana_activa = False
             if not self.capturas:
                 return None
-            # Consenso: elige el código leído mayor cantidad de veces
-            mas_comun, freq = Counter(self.capturas).most_common(1)[0]
-            print(f"   ✅ [RPi Consenso] Código '{mas_comun}' ({freq}/{len(self.capturas)} lecturas)")
-            return mas_comun
+
+            unicos = set(self.capturas)
+            # Descartar lecturas parciales ("la mitad"): si 'a' está contenido dentro de otro código más largo 'b'
+            completos = [
+                c for c in self.capturas
+                if not any((c != otro and len(otro) > len(c) and c in otro) for otro in unicos)
+            ]
+            candidatos = completos if completos else self.capturas
+
+            # Elegir el código más frecuente; en empate, el de mayor longitud completa
+            conteo = Counter(candidatos)
+            mejor_codigo = max(conteo.keys(), key=lambda k: (conteo[k], len(k)))
+            freq = conteo[mejor_codigo]
+            print(
+                f"   ✅ [RPi Consenso] Código final '{mejor_codigo}' "
+                f"({len(mejor_codigo)} chars | {freq}/{len(self.capturas)} capturas)"
+            )
+            return mejor_codigo
 
 
 def hilo_escaner_usb_serial(port: str, manager: BarcodeCaptureManager, stop_event: threading.Event):
