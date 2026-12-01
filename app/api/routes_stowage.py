@@ -488,3 +488,30 @@ async def reoptimize_existing_stowage_map(map_id: int, db: Session = Depends(get
     )
     return full_out
 
+
+# =====================================================================
+# CONTROL REMOTO DE BANDA TRANSPORTADORA (RASPBERRY PI + ESP32)
+# =====================================================================
+_GATEWAY_BELT_STATE = {"belt_running": True}
+
+
+@router.get("/gateway/command")
+async def get_gateway_belt_command():
+    """Devuelve el estado deseado de la banda física para la Raspberry Pi."""
+    return _GATEWAY_BELT_STATE
+
+
+@router.post("/gateway/command")
+async def set_gateway_belt_command(payload: dict):
+    """Permite encender o detener la banda transportadora desde la interfaz HMI web."""
+    running = bool(payload.get("belt_running", True))
+    _GATEWAY_BELT_STATE["belt_running"] = running
+    await ws_manager.broadcast_json(
+        {
+            "event": "BELT_STATE_CHANGED",
+            "belt_running": running,
+        }
+    )
+    return _GATEWAY_BELT_STATE
+
+

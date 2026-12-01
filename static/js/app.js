@@ -160,6 +160,40 @@ const OptiStackApp = {
             });
         }
 
+        // Control remoto de banda transportadora (Raspberry Pi + ESP32)
+        const beltBtn = document.getElementById("btn-toggle-belt");
+        if (beltBtn) {
+            this.beltRunning = true;
+            const syncBeltBtn = (running) => {
+                this.beltRunning = running;
+                beltBtn.textContent = running ? "⏹️ Detener Banda" : "▶️ Iniciar Banda";
+                beltBtn.className = running ? "btn btn-outline btn-sm" : "btn btn-emerald btn-sm";
+            };
+            fetch("/api/stowage/gateway/command")
+                .then((r) => (r.ok ? r.json() : null))
+                .then((d) => { if (d && typeof d.belt_running === "boolean") syncBeltBtn(d.belt_running); })
+                .catch(() => {});
+
+            beltBtn.addEventListener("click", async () => {
+                const nextState = !this.beltRunning;
+                try {
+                    const res = await fetch("/api/stowage/gateway/command", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ belt_running: nextState }),
+                    });
+                    if (res.ok) {
+                        const data = await res.json();
+                        syncBeltBtn(data.belt_running);
+                        this.showToast(data.belt_running ? "▶️ Banda transportadora ACTIVADA" : "⏹️ Banda transportadora DETENIDA");
+                    }
+                } catch (_) {
+                    this.showToast("Error enviando comando a la banda", "danger");
+                }
+            });
+            this._syncBeltBtn = syncBeltBtn;
+        }
+
         // Re-optimizar estiba completa con Inteligencia Artificial
         const aiOptBtn = document.getElementById("btn-ai-reoptimize");
         if (aiOptBtn) {
@@ -563,6 +597,10 @@ const OptiStackApp = {
                 } else if (msg.event === "AGENCY_CATALOG_UPDATED") {
                     await window.AgenciesCRUDModule.loadAgencies();
                     await this.refreshActiveMap(false);
+                } else if (msg.event === "BELT_STATE_CHANGED" && this._syncBeltBtn) {
+                    this._syncBeltBtn(!!msg.belt_running);
+                } else if (msg.event === "AI_BATCH_STOWAGE_OPTIMIZED" && msg.stowage_map) {
+                    this.applyStowageMapUpdate(msg.stowage_map, false);
                 }
             } catch (_) {}
         };

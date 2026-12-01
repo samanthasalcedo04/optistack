@@ -16,6 +16,13 @@
 
 import machine
 import time
+import sys
+try:
+    import uselect
+    _USB_POLL = uselect.poll()
+    _USB_POLL.register(sys.stdin, uselect.POLLIN)
+except Exception:
+    _USB_POLL = None
 
 # =====================================================================
 # PINES
@@ -314,8 +321,24 @@ def main():
 
     contador_paquete = 1
     ciclos = 0
+    banda_habilitada = True
 
     while True:
+        # 0. Verificar comandos remotos desde la Raspberry Pi (CMD:STOP / CMD:START)
+        if _USB_POLL and _USB_POLL.poll(0):
+            cmd_line = sys.stdin.readline().strip()
+            if cmd_line == "CMD:STOP":
+                banda_habilitada = False
+                STEP_PIN.value(0)
+                print("[SISTEMA] Banda PAUSADA por comando remoto.")
+            elif cmd_line == "CMD:START":
+                banda_habilitada = True
+                print("[SISTEMA] Banda REANUDADA por comando remoto.")
+
+        if not banda_habilitada:
+            time.sleep_ms(100)
+            continue
+
         # 1. Avanzar la banda
         dar_pasos(PASOS_POR_CICLO, DELAY_US)
         ciclos += 1

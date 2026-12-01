@@ -30,6 +30,10 @@ OPTISTACK_API_URL = os.getenv(
     "OPTISTACK_API_URL",
     "https://app-optistack-1086.azurewebsites.net/api/stowage/telemetry/package",
 )
+OPTISTACK_COMMAND_URL = os.getenv(
+    "OPTISTACK_COMMAND_URL",
+    "https://app-optistack-1086.azurewebsites.net/api/stowage/gateway/command",
+)
 DEFAULT_AGENCY_ID = os.getenv("OPTISTACK_DEFAULT_AGENCY", "AG-TRU-01")
 
 # Puertos USB en Raspberry Pi Linux (si se dejan en None, los autodetecta)
@@ -144,15 +148,41 @@ def enviar_a_azure(payload: dict):
         print(f"❌ [ERROR RED AZURE] No se pudo enviar {payload['GuideID']}: {e}")
 
 
+def hilo_control_remoto(esp_ser: serial.Serial, stop_event: threading.Event):
+    """Consulta periódicamente a Azure si el operador pulsó Detener/Iniciar Banda en la HMI."""
+    ultimo_estado = None
+    with httpx.Client(timeout=4.0) as client:
+        while not stop_event.is_set():
+            try:
+                resp = client.get(OPTISTACK_COMMAND_URL)
+                if resp.status_code == 200:
+                    running = bool(resp.json().get("belt_running", True))
+                    if running != ultimo_estado:
+                        ultimo_estado = running
+                        cmd = b"CMD:START\n" if running else b"CMD:STOP\n"
+                        esp_ser.write(cmd)
+                        print(f"🎛️ [CONTROL REMOTO AZURE] Banda -> {'ACTIVA' if running else 'DETENIDA'}")
+            except Exception:
+                pass
+            time.sleep(1.5)
+
+
 def main():
     print("==========================================================")
     print("   OptiStack 3D - Raspberry Pi Edge Gateway (USB + Cloud) ")
     print("==========================================================")
 
-    puertos = autodetectar_puertos()
-    print(f"[RPi] Puertos USB detectados: {puertos}")
+    esp_port = ESP32_SERIAL_PORT
+    puertos = []
+    # Al arrancar con systemd, esperar hasta 15s por la enumeración USB del ESP32
+    for _ in range(15):
+        puertos = autodetectar_puertos()
+        if esp_port or puertos:
+            break
+        time.sleep(1.0)
 
-    esp_port = ESP32_SERIAL_PORT or (puertos[0] if puertos else None)
+    print(f"[RPi] Puertos USB detectados: {puertos}")
+    esp_port = esp_port or (puertos[0] if puertos else None)
     if not esp_port:
         print("[ERROR] No se encontró el ESP32 conectado por USB (/dev/ttyUSB* o /dev/ttyACM*).")
         return
@@ -178,6 +208,10 @@ def main():
 
     try:
         with serial.Serial(esp_port, BAUD_ESP32, timeout=0.5) as esp_ser:
+            t_ctrl = threading.Thread(
+                target=hilo_control_remoto, args=(esp_ser, stop_event), daemon=True
+            )
+            t_ctrl.start()
             while True:
                 raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
                 if not raw_line:
