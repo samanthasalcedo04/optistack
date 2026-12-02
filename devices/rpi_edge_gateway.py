@@ -207,7 +207,21 @@ def main():
     print(f"[RPi] Conectado a ESP32 en {esp_port} ({BAUD_ESP32} bps). Esperando paquetes...\n")
 
     try:
-        with serial.Serial(esp_port, BAUD_ESP32, timeout=0.5) as esp_ser:
+        # Evitar que las líneas DTR/RTS de Linux mantengan al ESP32 en Reset (EN=0)
+        esp_ser = serial.Serial()
+        esp_ser.port = esp_port
+        esp_ser.baudrate = BAUD_ESP32
+        esp_ser.timeout = 0.5
+        esp_ser.dtr = False
+        esp_ser.rts = False
+        esp_ser.open()
+
+        # Pulso breve de reset limpio para arrancar main.py desde cero
+        esp_ser.rts = True
+        time.sleep(0.1)
+        esp_ser.rts = False
+
+        with esp_ser:
             t_ctrl = threading.Thread(
                 target=hilo_control_remoto, args=(esp_ser, stop_event), daemon=True
             )
