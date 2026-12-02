@@ -148,11 +148,13 @@ def enviar_a_azure(payload: dict):
         print(f"❌ [ERROR RED AZURE] No se pudo enviar {payload['GuideID']}: {e}")
 
 
-def hilo_control_remoto(esp_ser: serial.Serial, stop_event: threading.Event):
+def hilo_control_remoto(
+    esp_ser: serial.Serial, write_lock: threading.Lock, stop_event: threading.Event
+):
     """Consulta periódicamente a Azure si el operador pulsó Detener/Iniciar Banda en la HMI."""
     ultimo_estado = None
     with httpx.Client(timeout=4.0) as client:
-        while not stop_event.is_set():
+        while not stop_event.is_set() and esp_ser.is_open:
             try:
                 resp = client.get(OPTISTACK_COMMAND_URL)
                 if resp.status_code == 200:
@@ -160,7 +162,9 @@ def hilo_control_remoto(esp_ser: serial.Serial, stop_event: threading.Event):
                     if running != ultimo_estado:
                         ultimo_estado = running
                         cmd = b"CMD:START\n" if running else b"CMD:STOP\n"
-                        esp_ser.write(cmd)
+                        with write_lock:
+                            if esp_ser.is_open:
+                                esp_ser.write(cmd)
                         print(f"🎛️ [CONTROL REMOTO AZURE] Banda -> {'ACTIVA' if running else 'DETENIDA'}")
             except Exception:
                 pass
@@ -207,54 +211,63 @@ def main():
     print(f"[RPi] Conectado a ESP32 en {esp_port} ({BAUD_ESP32} bps). Esperando paquetes...\n")
 
     try:
-        # Evitar que las líneas DTR/RTS de Linux mantengan al ESP32 en Reset (EN=0)
-        esp_ser = serial.Serial()
-        esp_ser.port = esp_port
-        esp_ser.baudrate = BAUD_ESP32
-        esp_ser.timeout = 0.5
-        esp_ser.dtr = False
-        esp_ser.rts = False
-        esp_ser.open()
+        while not stop_event.is_set():
+            try:
+                # Evitar que las líneas DTR/RTS de Linux mantengan al ESP32 en Reset (EN=0)
+                esp_ser = serial.Serial()
+                esp_ser.port = esp_port
+                esp_ser.baudrate = BAUD_ESP32
+                esp_ser.timeout = 0.5
+                esp_ser.dtr = False
+                esp_ser.rts = False
+                esp_ser.open()
 
-        # Pulso breve de reset limpio para arrancar main.py desde cero
-        esp_ser.rts = True
-        time.sleep(0.1)
-        esp_ser.rts = False
+                # Pulso breve de reset limpio para arrancar main.py desde cero
+                esp_ser.rts = True
+                time.sleep(0.1)
+                esp_ser.rts = False
 
-        with esp_ser:
-            t_ctrl = threading.Thread(
-                target=hilo_control_remoto, args=(esp_ser, stop_event), daemon=True
-            )
-            t_ctrl.start()
-            while True:
-                raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
-                if not raw_line:
-                    continue
+                write_lock = threading.Lock()
+                with esp_ser:
+                    t_ctrl = threading.Thread(
+                        target=hilo_control_remoto,
+                        args=(esp_ser, write_lock, stop_event),
+                        daemon=True,
+                    )
+                    t_ctrl.start()
+                    while not stop_event.is_set():
+                        raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
+                        if not raw_line:
+                            continue
 
-                print(f"[ESP32] {raw_line}")
+                        print(f"[ESP32] {raw_line}")
 
-                # 1. Cuando el sensor de longitud/altura detecta un paquete -> abre ventana de escaneo USB
-                if "PAQUETE #" in raw_line and "DETECTADO" in raw_line:
-                    manager.abrir_ventana()
+                        # 1. Cuando el sensor de longitud/altura detecta un paquete -> abre ventana de escaneo USB
+                        if "PAQUETE #" in raw_line and "DETECTADO" in raw_line:
+                            manager.abrir_ventana()
 
-                # 2. Cuando el ESP32 emite el JSON de medidas -> fusionar con el código USB y enviar a Azure
-                elif raw_line.startswith("TELEMETRY_JSON:"):
-                    json_str = raw_line.split("TELEMETRY_JSON:", 1)[1].strip()
-                    try:
-                        payload = json.loads(json_str)
-                    except json.JSONDecodeError:
-                        print("[WARN] JSON inválido recibido desde ESP32.")
-                        continue
+                        # 2. Cuando el ESP32 emite el JSON de medidas -> fusionar con el código USB y enviar a Azure
+                        elif raw_line.startswith("TELEMETRY_JSON:"):
+                            json_str = raw_line.split("TELEMETRY_JSON:", 1)[1].strip()
+                            try:
+                                payload = json.loads(json_str)
+                            except json.JSONDecodeError:
+                                print("[WARN] JSON inválido recibido desde ESP32.")
+                                continue
 
-                    codigo_usb = manager.cerrar_y_obtener_consenso()
-                    if codigo_usb:
-                        payload["GuideID"] = codigo_usb
+                            codigo_usb = manager.cerrar_y_obtener_consenso()
+                            if codigo_usb:
+                                payload["GuideID"] = codigo_usb
 
-                    payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
-                    payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
+                            payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
+                            payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
 
-                    print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
-                    enviar_a_azure(payload)
+                            print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
+                            enviar_a_azure(payload)
+
+            except serial.SerialException as e:
+                print(f"⚠️ [USB RECONECTANDO] Puerto ocupado o desconectado ({e}). Reintentando en 2s...")
+                time.sleep(2.0)
 
     except KeyboardInterrupt:
         print("\n[RPi] Gateway detenido por el usuario.")
