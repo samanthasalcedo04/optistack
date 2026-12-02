@@ -91,10 +91,10 @@ class TelemetryPackageIn(BaseModel):
     """Payload de entrada desde Azure IoT Hub / Azure Functions o Simulador HMI."""
 
     GuideID: str = Field(..., min_length=2, max_length=60, description="Código de guía escaneado")
-    LengthCm: float = Field(..., gt=5, le=600, description="Largo medido por sensor volumétrico (L) en cm")
-    WidthCm: float = Field(..., gt=5, le=400, description="Ancho medido por sensor volumétrico (A) en cm")
-    HeightCm: float = Field(..., gt=5, le=400, description="Alto medido por sensor volumétrico (H) en cm")
-    WeightKg: float = Field(..., gt=0.1, le=5000, description="Peso medido por balanza industrial en kg")
+    LengthCm: float = Field(..., gt=1, le=600, description="Largo medido por sensor volumétrico (L) en cm")
+    WidthCm: float = Field(..., gt=1, le=400, description="Ancho medido por sensor volumétrico (A) en cm")
+    HeightCm: float = Field(..., gt=1, le=400, description="Alto medido por sensor volumétrico (H) en cm")
+    WeightKg: float = Field(..., ge=0.0, le=5000, description="Peso medido por balanza industrial en kg")
     TargetAgencyID: str = Field(..., description="Código de Ruta/Agencia destino")
     StowageMapID: Optional[int] = Field(None, description="ID del mapa de estiba (usa el activo si se omite)")
     SourceDevice: str = Field(default="IoT-RPi-ESP32-Gate01")

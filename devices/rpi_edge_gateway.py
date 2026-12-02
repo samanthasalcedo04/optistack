@@ -261,6 +261,8 @@ def main():
 
                             payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
                             payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
+                            if float(payload.get("WeightKg", 0)) <= 0.0:
+                                payload["WeightKg"] = 0.01
 
                             print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
                             enviar_a_azure(payload)
