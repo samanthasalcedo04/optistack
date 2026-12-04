@@ -75,24 +75,81 @@ class ExtremePoints3DEngine:
         cls, placed: List[PlacedBox3D], container_l: float, container_h: float, container_w: float
     ) -> List[Tuple[float, float, float]]:
         """
-        Genera los Extreme Points 3D proyectados a partir de todas las cajas existentes
-        más el origen (0,0,0) en el fondo izquierdo del furgón.
+        Genera los Extreme Points 3D proyectados (Crainic, Perboli, Tadei) incluyendo
+        proyecciones sobre paredes, piso y caras de cajas vecinas para eliminar huecos.
         """
         points = {(0.0, 0.0, 0.0)}
+        xs = {0.0}
+        ys = {0.0}
+        zs = {0.0}
+
         for b in placed:
-            # Puntos extremos en las esquinas proyectadas (+X, +Y, +Z)
-            if b.x + b.lx < container_l:
-                points.add((round(b.x + b.lx, 2), round(b.y, 2), round(b.z, 2)))
-                points.add((round(b.x + b.lx, 2), 0.0, round(b.z, 2)))
-                points.add((round(b.x + b.lx, 2), 0.0, 0.0))
-            if b.y + b.ly < container_h:
-                points.add((round(b.x, 2), round(b.y + b.ly, 2), round(b.z, 2)))
-            if b.z + b.lz < container_w:
-                points.add((round(b.x, 2), round(b.y, 2), round(b.z + b.lz, 2)))
-                points.add((round(b.x, 2), 0.0, round(b.z + b.lz, 2)))
+            x_end = round(b.x + b.lx, 2)
+            y_end = round(b.y + b.ly, 2)
+            z_end = round(b.z + b.lz, 2)
+
+            if x_end < container_l:
+                xs.add(x_end)
+                points.add((x_end, round(b.y, 2), round(b.z, 2)))
+                points.add((x_end, round(b.y, 2), 0.0))
+                points.add((x_end, 0.0, round(b.z, 2)))
+                points.add((x_end, 0.0, 0.0))
+            if y_end < container_h:
+                ys.add(y_end)
+                points.add((round(b.x, 2), y_end, round(b.z, 2)))
+                points.add((round(b.x, 2), y_end, 0.0))
+                points.add((0.0, y_end, round(b.z, 2)))
+            if z_end < container_w:
+                zs.add(z_end)
+                points.add((round(b.x, 2), round(b.y, 2), z_end))
+                points.add((round(b.x, 2), 0.0, z_end))
+                points.add((0.0, round(b.y, 2), z_end))
+                points.add((0.0, 0.0, z_end))
 
         # Ordenar puntos priorizando: X más profundo (hacia cabina), Y más bajo (piso), Z (izquierda a derecha)
         return sorted(points, key=lambda p: (p[0], p[1], p[2]))
+
+    @staticmethod
+    def _compact_position(
+        cx: float, cy: float, cz: float, lx: float, ly: float, lz: float,
+        placed: List[PlacedBox3D], eps: float = 0.05
+    ) -> Tuple[float, float, float]:
+        """
+        Compactación en 3 ejes (Push-Back -X, Gravedad -Y, Ajuste lateral -Z):
+        Desliza la caja al tope contra la pared o caja vecina más cercana para eliminar huecos.
+        """
+        # 1. Deslizar hacia el fondo (-X)
+        max_x = 0.0
+        for b in placed:
+            if b.x + b.lx <= cx + eps:
+                # ¿Se solapan en Y y Z?
+                if not (cy + ly <= b.y + eps or b.y + b.ly <= cy + eps) and \
+                   not (cz + lz <= b.z + eps or b.z + b.lz <= cz + eps):
+                    if b.x + b.lx > max_x:
+                        max_x = b.x + b.lx
+        cx = round(max_x, 2)
+
+        # 2. Caída por gravedad (-Y)
+        max_y = 0.0
+        for b in placed:
+            if b.y + b.ly <= cy + eps:
+                if not (cx + lx <= b.x + eps or b.x + b.lx <= cx + eps) and \
+                   not (cz + lz <= b.z + eps or b.z + b.lz <= cz + eps):
+                    if b.y + b.ly > max_y:
+                        max_y = b.y + b.ly
+        cy = round(max_y, 2)
+
+        # 3. Compactar hacia la pared izquierda (-Z)
+        max_z = 0.0
+        for b in placed:
+            if b.z + b.lz <= cz + eps:
+                if not (cx + lx <= b.x + eps or b.x + b.lx <= cx + eps) and \
+                   not (cy + ly <= b.y + eps or b.y + b.ly <= cy + eps):
+                    if b.z + b.lz > max_z:
+                        max_z = b.z + b.lz
+        cz = round(max_z, 2)
+
+        return cx, cy, cz
 
     @classmethod
     def calculate_optimal_coordinates(
@@ -106,13 +163,14 @@ class ExtremePoints3DEngine:
         container_w: float,
         container_h: float,
         placed_boxes: List[PlacedBox3D],
+        use_remote: bool = True,
     ) -> Tuple[float, float, float, float, float, float, str]:
         """
-        Evalúa los Extreme Points y orientaciones ortogonales permitidas (LWH y WLH sobre base estable)
-        devolviendo (CoordX, CoordY, CoordZ, PlacedLengthCm, PlacedWidthCm, PlacedHeightCm, RotationState).
+        Evalúa los Extreme Points con compactación en 3 ejes (Push-Back -X, Gravedad -Y, -Z)
+        y orientaciones ortogonales permitidas (LWH y WLH sobre base estable).
         """
-        # Si está configurado un endpoint remoto de Azure ML, intentar inferencia remota primero
-        if settings.AZURE_ML_ENDPOINT_URL:
+        # Si está configurado un endpoint remoto de Azure ML, intentar inferencia remota en ingesta unitaria
+        if use_remote and settings.AZURE_ML_ENDPOINT_URL:
             remote_res = cls._call_azure_ml_endpoint(
                 pkg_l, pkg_w, pkg_h, pkg_weight, zone_order,
                 container_l, container_w, container_h, placed_boxes
@@ -127,12 +185,22 @@ class ExtremePoints3DEngine:
             (pkg_l, pkg_h, pkg_w, "LWH"),
             (pkg_w, pkg_h, pkg_l, "WLH"),
         ]
+        if abs(pkg_l - pkg_w) < 0.01:
+            orientations = [(pkg_l, pkg_h, pkg_w, "LWH")]
 
         best_score = float("inf")
         best_result: Optional[Tuple[float, float, float, float, float, float, str]] = None
+        seen = set()
 
-        for (cx, cy, cz) in candidates:
+        for (raw_x, raw_y, raw_z) in candidates:
             for (lx, ly, lz, rot_code) in orientations:
+                # 0. Compactar la posición en 3 ejes (-X, -Y, -Z) para eliminar huecos
+                cx, cy, cz = cls._compact_position(raw_x, raw_y, raw_z, lx, ly, lz, placed_boxes)
+                state_key = (cx, cy, cz, rot_code)
+                if state_key in seen:
+                    continue
+                seen.add(state_key)
+
                 # 1. Validar límites del contenedor personalizado
                 if cx + lx > container_l + 0.01:
                     continue
@@ -155,11 +223,13 @@ class ExtremePoints3DEngine:
                 if sup < 0.65:
                     continue
 
-                # 4. Función de costo multi-objetivo (Extreme Points 3D + Estabilidad + LIFO):
-                # - Prioriza llenar desde el fondo (X bajo), piso (Y bajo, especialmente si es pesado),
-                #   y compactar en Z.
-                weight_height_penalty = cy * (1.0 + (pkg_weight / 25.0))
-                score = (cx * 3.2) + (weight_height_penalty * 2.5) + (cz * 1.1) - (sup * 15.0)
+                # 4. Función de costo Wall-Building + Tight-Fit:
+                #    - Prioriza mantener el frente (cx + lx) lo más atrás posible (-X) para formar
+                #      muros compactos desde la cabina hacia la puerta sin dejar huecos intermedios.
+                #    - Mantiene peso bajo sin penalizar en exceso el apilamiento vertical en el fondo.
+                weight_factor = 1.2 + min(pkg_weight / 100.0, 1.5)
+                wall_bonus = (12.0 if cx <= 0.1 else 0.0) + (10.0 if cz <= 0.1 or abs((cz + lz) - container_w) <= 1.0 else 0.0)
+                score = ((cx + lx) * 4.0) + (cx * 2.0) + (cy * weight_factor) + (cz * 1.0) - (sup * 20.0) - wall_bonus
 
                 if score < best_score:
                     best_score = score
@@ -173,11 +243,12 @@ class ExtremePoints3DEngine:
                         rot_code,
                     )
 
-        # Si por alta saturación ningún punto tuvo 65% de soporte, relajar umbral de soporte a 35%
+        # Si por alta saturación ningún punto tuvo 65% de soporte, relajar umbral de soporte a 30%
         if best_result is None:
-            for (cx, cy, cz) in candidates:
+            for (raw_x, raw_y, raw_z) in candidates:
                 for (lx, ly, lz, rot_code) in orientations:
-                    if cx + lx <= container_l and cy + ly <= container_h and cz + lz <= container_w:
+                    cx, cy, cz = cls._compact_position(raw_x, raw_y, raw_z, lx, ly, lz, placed_boxes)
+                    if cx + lx <= container_l + 0.01 and cy + ly <= container_h + 0.01 and cz + lz <= container_w + 0.01:
                         if not any(cls.boxes_overlap(cx, cy, cz, lx, ly, lz, b) for b in placed_boxes):
                             if cls.support_ratio(cx, cy, cz, lx, lz, placed_boxes) >= 0.30:
                                 return (
@@ -242,12 +313,12 @@ class ExtremePoints3DEngine:
             })
 
         # Criterio de ordenamiento multi-objetivo del modelo de IA:
-        # (zone_order ascendente -> menor número al fondo, mayor peso primero, mayor área primero)
+        # (zone_order ascendente -> LIFO, mayor volumen primero para muros compactos, mayor peso)
         enriched.sort(key=lambda p: (
             p["zone_order"],
+            -(p["length_cm"] * p["width_cm"] * p["height_cm"]),
             -p["weight_kg"],
             -(p["length_cm"] * p["width_cm"]),
-            -(p["length_cm"] * p["width_cm"] * p["height_cm"]),
         ))
 
         placed_boxes: List[PlacedBox3D] = []
@@ -264,6 +335,7 @@ class ExtremePoints3DEngine:
                 container_w=container_w,
                 container_h=container_h,
                 placed_boxes=placed_boxes,
+                use_remote=False,
             )
 
             placed_boxes.append(
