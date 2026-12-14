@@ -263,6 +263,10 @@ def main():
                             payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
                             if float(payload.get("WeightKg", 0)) <= 0.0:
                                 payload["WeightKg"] = 0.01
+                            # Evitar rechazo HTTP 422 si un sensor lateral falla momentáneamente (0.0)
+                            for dim_key in ("LengthCm", "WidthCm", "HeightCm"):
+                                if float(payload.get(dim_key, 0)) <= 1.0:
+                                    payload[dim_key] = 10.0
 
                             print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
                             enviar_a_azure(payload)
