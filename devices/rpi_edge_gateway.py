@@ -60,22 +60,59 @@ class BarcodeCaptureManager:
         self._lock = threading.Lock()
         self.min_len = min_len
         self.ventana_activa = False
+        self.modo_manual = False
+        self.codigo_manual = None
+        self.manual_event = threading.Event()
         self.capturas = []
 
     def abrir_ventana(self):
         with self._lock:
             self.ventana_activa = True
+            self.modo_manual = False
+            self.codigo_manual = None
             self.capturas = []
 
     def registrar_codigo(self, codigo: str):
         # Conservar solo caracteres válidos de guía (letras, números, guiones)
         limpio = "".join(c for c in codigo.strip() if c.isalnum() or c in "-_")
-        if len(limpio) < self.min_len:
-            return
         with self._lock:
+            if self.modo_manual:
+                if len(limpio) >= 3:
+                    self.codigo_manual = limpio
+                    self.modo_manual = False
+                    self.manual_event.set()
+                elif codigo.strip() == "":
+                    # Enter vacío: conservar GUIA-AUTO de respaldo
+                    self.codigo_manual = None
+                    self.modo_manual = False
+                    self.manual_event.set()
+                return
+
+            if len(limpio) < self.min_len:
+                return
             if self.ventana_activa:
                 self.capturas.append(limpio)
                 print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
+
+    def esperar_escaneo_manual(self, fallback_id: str) -> str:
+        """Pide escaneo/ingreso manual al final si no se logró capturar el código en movimiento."""
+        with self._lock:
+            self.modo_manual = True
+            self.codigo_manual = None
+            self.manual_event.clear()
+
+        print("\n⚠️  [SIN LECTURA AUTOMÁTICA] El paquete cruzó sin lectura de código.")
+        print(f"👉 Escanea el código MANUALMENTE ahora (o escribe la guía + Enter | Enter vacío = {fallback_id}): ", end="", flush=True)
+
+        self.manual_event.wait()
+        with self._lock:
+            self.modo_manual = False
+            elegido = self.codigo_manual
+        if elegido:
+            print(f"   ✅ [ESCANEO MANUAL] Código capturado: '{elegido}'")
+            return elegido
+        print(f"   ℹ️ [RESPALDO] Usando código autogenerado: '{fallback_id}'")
+        return fallback_id
 
     def cerrar_y_obtener_consenso(self) -> str | None:
         with self._lock:
@@ -128,7 +165,7 @@ def hilo_escaner_usb_hid(manager: BarcodeCaptureManager, stop_event: threading.E
                 time.sleep(0.1)
                 continue
             codigo = linea.strip()
-            if codigo:
+            if codigo or manager.modo_manual:
                 manager.registrar_codigo(codigo)
         except Exception:
             time.sleep(0.1)
@@ -258,6 +295,8 @@ def main():
                             codigo_usb = manager.cerrar_y_obtener_consenso()
                             if codigo_usb:
                                 payload["GuideID"] = codigo_usb
+                            elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
+                                payload["GuideID"] = manager.esperar_escaneo_manual(payload["GuideID"])
 
                             payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
                             payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
