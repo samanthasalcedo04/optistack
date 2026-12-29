@@ -14,6 +14,7 @@
 #      - FACTOR_ESCALA ajustado a 98.0 (basado en tu prueba de 1401.5g vs 1250g reales).
 # ==============================================================================
 
+import gc
 import machine
 import time
 import sys
@@ -374,7 +375,7 @@ def main():
         if paquete_activo:
             pasos_en_paquete += PASOS_POR_CICLO
 
-            if dist_H > 0.0 and dist_H <= (BASE_ALTURA_CM - UMBRAL_DETECCION):
+            if dist_H > 0.0 and dist_H <= (BASE_ALTURA_CM - UMBRAL_DETECCION) and len(alturas_acumuladas) < 120:
                 alturas_acumuladas.append(BASE_ALTURA_CM - dist_H)
 
             # Micro-pausas estáticas a los 12, 18 y 24 cm de longitud (6 muestras cada una)
@@ -389,10 +390,10 @@ def main():
             # Captura continua en 10Hz
             t_wait = 60 if (ciclos % 2 == 0) else 1
             p = medir_peso_g(timeout_ms=t_wait)
-            if p is not None and p > PESO_MIN_G:
+            if p is not None and p > PESO_MIN_G and len(pesos_acumulados) < 180:
                 pesos_acumulados.append(p)
 
-            if ciclos % 4 == 0:
+            if ciclos % 4 == 0 and len(anchos_acumulados) < 120:
                 w = medir_ancho_cm()
                 if w is not None:
                     anchos_acumulados.append(w)
@@ -515,7 +516,7 @@ def main():
                 print("[DESCARTADO] Inconsistente: L={:.1f} A={:.1f} H={:.1f} P={:.1f}g\n".format(
                     longitud_cm, ancho_cm, altura_cm, peso_final_g))
 
-            # Reset
+            # Reset y liberación de RAM en ESP32
             consecutivos_vacio = 0
             consecutivos_paquete = 0
             pasos_en_paquete = 0
@@ -524,6 +525,7 @@ def main():
             pesos_acumulados   = []
             codigos_acumulados = []
             buffer_rx_escaner[0] = ""
+            gc.collect()
 
 if __name__ == "__main__":
     try:
