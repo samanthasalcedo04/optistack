@@ -272,43 +272,53 @@ def main():
                         daemon=True,
                     )
                     t_ctrl.start()
-                    while not stop_event.is_set():
-                        raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
-                        if not raw_line:
-                            continue
-
-                        print(f"[ESP32] {raw_line}")
-
-                        # 1. Cuando el sensor de longitud/altura detecta un paquete -> abre ventana de escaneo USB
-                        if "PAQUETE #" in raw_line and "DETECTADO" in raw_line:
-                            manager.abrir_ventana()
-
-                        # 2. Cuando el ESP32 emite el JSON de medidas -> fusionar con el código USB y enviar a Azure
-                        elif raw_line.startswith("TELEMETRY_JSON:"):
-                            json_str = raw_line.split("TELEMETRY_JSON:", 1)[1].strip()
-                            try:
-                                payload = json.loads(json_str)
-                            except json.JSONDecodeError:
-                                print("[WARN] JSON inválido recibido desde ESP32.")
+                    try:
+                        while not stop_event.is_set():
+                            raw_line = esp_ser.readline().decode("utf-8", errors="ignore").strip()
+                            if not raw_line:
                                 continue
 
-                            codigo_usb = manager.cerrar_y_obtener_consenso()
-                            if codigo_usb:
-                                payload["GuideID"] = codigo_usb
-                            elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
-                                payload["GuideID"] = manager.esperar_escaneo_manual(payload["GuideID"])
+                            print(f"[ESP32] {raw_line}")
 
-                            payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
-                            payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
-                            if float(payload.get("WeightKg", 0)) <= 0.0:
-                                payload["WeightKg"] = 0.01
-                            # Evitar rechazo HTTP 422 si un sensor lateral falla momentáneamente (0.0)
-                            for dim_key in ("LengthCm", "WidthCm", "HeightCm"):
-                                if float(payload.get(dim_key, 0)) <= 1.0:
-                                    payload[dim_key] = 10.0
+                            # 1. Cuando el sensor de longitud/altura detecta un paquete -> abre ventana de escaneo USB
+                            if "PAQUETE #" in raw_line and "DETECTADO" in raw_line:
+                                manager.abrir_ventana()
 
-                            print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
-                            enviar_a_azure(payload)
+                            # 2. Cuando el ESP32 emite el JSON de medidas -> fusionar con el código USB y enviar a Azure
+                            elif raw_line.startswith("TELEMETRY_JSON:"):
+                                json_str = raw_line.split("TELEMETRY_JSON:", 1)[1].strip()
+                                try:
+                                    payload = json.loads(json_str)
+                                except json.JSONDecodeError:
+                                    print("[WARN] JSON inválido recibido desde ESP32.")
+                                    continue
+
+                                codigo_usb = manager.cerrar_y_obtener_consenso()
+                                if codigo_usb:
+                                    payload["GuideID"] = codigo_usb
+                                elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
+                                    payload["GuideID"] = manager.esperar_escaneo_manual(payload["GuideID"])
+
+                                payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
+                                payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
+                                if float(payload.get("WeightKg", 0)) <= 0.0:
+                                    payload["WeightKg"] = 0.01
+                                # Evitar rechazo HTTP 422 si un sensor lateral falla momentáneamente (0.0)
+                                for dim_key in ("LengthCm", "WidthCm", "HeightCm"):
+                                    if float(payload.get(dim_key, 0)) <= 1.0:
+                                        payload[dim_key] = 10.0
+
+                                print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
+                                enviar_a_azure(payload)
+                    finally:
+                        # Enviar CMD:STOP antes de que 'with esp_ser' cierre el puerto
+                        try:
+                            with write_lock:
+                                esp_ser.write(b"CMD:STOP\n")
+                                esp_ser.flush()
+                            time.sleep(0.15)
+                        except Exception:
+                            pass
 
             except serial.SerialException as e:
                 print(f"⚠️ [USB RECONECTANDO] Puerto ocupado o desconectado ({e}). Reintentando en 2s...")
