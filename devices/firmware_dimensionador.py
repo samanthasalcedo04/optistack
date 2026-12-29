@@ -64,8 +64,8 @@ PASOS_POR_CICLO = 50       # ~0.10 cm de avance por ciclo del bucle
 
 UMBRAL_DETECCION = 3.0     # Elevación mínima (cm) sobre la banda para detectar caja
 
-# Calibración de Peso HX711 (calibrado dinámicamente con 850g/1650g/850g en movimiento)
-FACTOR_ESCALA = 5.63
+# Calibración de Peso HX711 (ajustado con paquete de 850g repetible en main.py: 5.63 * 5595 / 850 = 37.06)
+FACTOR_ESCALA = 37.06
 TARA_CERO     = 0.0
 TARA_LISTA    = False
 PESO_MIN_G    = 5.0
