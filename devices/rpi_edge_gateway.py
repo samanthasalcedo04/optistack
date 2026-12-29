@@ -264,6 +264,15 @@ def main():
                 time.sleep(0.1)
                 esp_ser.rts = False
 
+                # Deshabilitar HUPCL en Linux para que cerrar el puerto (Ctrl+C) NO reinicie el ESP32
+                try:
+                    import termios
+                    attrs = termios.tcgetattr(esp_ser.fileno())
+                    attrs[2] = attrs[2] & ~termios.HUPCL
+                    termios.tcsetattr(esp_ser.fileno(), termios.TCSANOW, attrs)
+                except Exception:
+                    pass
+
                 write_lock = threading.Lock()
                 with esp_ser:
                     t_ctrl = threading.Thread(
