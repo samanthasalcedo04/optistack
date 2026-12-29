@@ -354,6 +354,7 @@ def main():
                 consecutivos_vacio = 0
 
                 if consecutivos_paquete >= LECTURAS_ENTRADA_CONFIRMAR and not paquete_activo:
+                    gc.collect()
                     paquete_activo = True
                     # Compensar los pasos de confirmación de entrada
                     pasos_en_paquete = LECTURAS_ENTRADA_CONFIRMAR * PASOS_POR_CICLO

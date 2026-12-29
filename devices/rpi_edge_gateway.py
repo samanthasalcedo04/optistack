@@ -13,6 +13,7 @@ Arquitectura Edge Computing:
 
 import os
 import sys
+import gc
 import time
 import json
 import glob
@@ -322,6 +323,10 @@ def main():
 
                                 print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
                                 enviar_a_azure(payload)
+                                # Limpiar paquete de memoria inmediatamente tras enviarlo a la nube
+                                del payload
+                                manager.capturas.clear()
+                                gc.collect()
                     finally:
                         # Enviar CMD:STOP antes de que 'with esp_ser' cierre el puerto
                         try:
