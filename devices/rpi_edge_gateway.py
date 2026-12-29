@@ -228,9 +228,12 @@ def main():
         print("[ERROR] No se encontró el ESP32 conectado por USB (/dev/ttyUSB* o /dev/ttyACM*).")
         return
 
-    # Si hay un segundo puerto serial USB, asumir que el escáner está en modo Virtual COM;
-    # si no, usar modo teclado USB HID (el modo de fábrica del cable micro-USB).
-    scanner_port = SCANNER_SERIAL_PORT or (puertos[1] if len(puertos) > 1 else None)
+    # Si el escáner está en modo HID o si hay otro puerto serial distinto al ESP32
+    otros_puertos = [p for p in puertos if p != esp_port]
+    if SCANNER_SERIAL_PORT and SCANNER_SERIAL_PORT.lower() == "hid":
+        scanner_port = None
+    else:
+        scanner_port = SCANNER_SERIAL_PORT or (otros_puertos[0] if otros_puertos else None)
 
     manager = BarcodeCaptureManager()
     stop_event = threading.Event()
