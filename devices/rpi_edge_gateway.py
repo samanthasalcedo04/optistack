@@ -64,18 +64,22 @@ class BarcodeCaptureManager:
         self.modo_manual = False
         self.codigo_manual = None
         self.manual_event = threading.Event()
+        # Guarda tuplas (timestamp, codigo) para no perder lecturas hechas justo antes de detectar altura
         self.capturas = []
 
     def abrir_ventana(self):
+        ahora = time.time()
         with self._lock:
             self.ventana_activa = True
             self.modo_manual = False
             self.codigo_manual = None
-            self.capturas = []
+            # Conservar capturas recientes (últimos 5 segundos) por si el lector leyó antes que el sensor H
+            self.capturas = [(ts, c) for (ts, c) in self.capturas if (ahora - ts) <= 5.0]
 
     def registrar_codigo(self, codigo: str):
         # Conservar solo caracteres válidos de guía (letras, números, guiones)
         limpio = "".join(c for c in codigo.strip() if c.isalnum() or c in "-_")
+        ahora = time.time()
         with self._lock:
             if self.modo_manual:
                 if len(limpio) >= 3:
@@ -91,9 +95,10 @@ class BarcodeCaptureManager:
 
             if len(limpio) < self.min_len:
                 return
-            if self.ventana_activa:
-                self.capturas.append(limpio)
-                print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
+            # Registrar siempre (esté abierta o en espera) manteniendo últimos 15s
+            self.capturas.append((ahora, limpio))
+            self.capturas = [(ts, c) for (ts, c) in self.capturas if (ahora - ts) <= 15.0]
+            print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
 
     def esperar_escaneo_manual(self, fallback_id: str) -> str:
         """Pide escaneo/ingreso manual al final si no se logró capturar el código en movimiento."""
@@ -116,18 +121,25 @@ class BarcodeCaptureManager:
         return fallback_id
 
     def cerrar_y_obtener_consenso(self) -> str | None:
+        # Si aún no hay capturas, dar 1.5s de gracia por si el código pasa justo al final del tránsito
+        with self._lock:
+            hay_capturas = len(self.capturas) > 0
+        if not hay_capturas:
+            time.sleep(1.5)
+
         with self._lock:
             self.ventana_activa = False
             if not self.capturas:
                 return None
 
-            unicos = set(self.capturas)
+            lista_plana = [c for (_, c) in self.capturas]
+            unicos = set(lista_plana)
             # Descartar lecturas parciales ("la mitad"): si 'a' está contenido dentro de otro código más largo 'b'
             completos = [
-                c for c in self.capturas
+                c for c in lista_plana
                 if not any((c != otro and len(otro) > len(c) and c in otro) for otro in unicos)
             ]
-            candidatos = completos if completos else self.capturas
+            candidatos = completos if completos else lista_plana
 
             # Elegir el código más frecuente; en empate, el de mayor longitud completa
             conteo = Counter(candidatos)
@@ -135,8 +147,10 @@ class BarcodeCaptureManager:
             freq = conteo[mejor_codigo]
             print(
                 f"   ✅ [RPi Consenso] Código final '{mejor_codigo}' "
-                f"({len(mejor_codigo)} chars | {freq}/{len(self.capturas)} capturas)"
+                f"({len(mejor_codigo)} chars | {freq}/{len(lista_plana)} capturas)"
             )
+            # Limpiar buffer para que no se mezcle con el siguiente paquete
+            self.capturas.clear()
             return mejor_codigo
 
 
