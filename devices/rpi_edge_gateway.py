@@ -315,7 +315,13 @@ def main():
                 time.sleep(2.0)
 
     except KeyboardInterrupt:
-        print("\n[RPi] Gateway detenido por el usuario.")
+        print("\n[RPi] Gateway detenido por el usuario. Deteniendo banda en ESP32...")
+        try:
+            if 'esp_ser' in locals() and esp_ser.is_open:
+                esp_ser.write(b"CMD:STOP\n")
+                time.sleep(0.1)
+        except Exception:
+            pass
     finally:
         stop_event.set()
 
