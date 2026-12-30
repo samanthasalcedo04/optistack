@@ -109,10 +109,10 @@ class BarcodeCaptureManager:
             self.capturas = [(ts, c) for (ts, c) in self.capturas if (ahora - ts) <= 15.0]
             print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
 
-    def esperar_escaneo_manual(self, payload: dict) -> str:
+    def esperar_escaneo_manual(self, payload: dict, timeout_s: float = 15.0) -> str:
         """
         Solicita el escaneo o ingreso manual directamente en la terminal de la Raspberry Pi
-        sin interactuar con la interfaz web HMI. Siempre retorna el GuideID a enviar a Azure.
+        durante `timeout_s` segundos. Si no se ingresa nada a tiempo, usa GUIA-AUTO.
         """
         fallback_id = payload["GuideID"]
         with self._lock:
@@ -121,18 +121,25 @@ class BarcodeCaptureManager:
             self.manual_event.clear()
 
         print("\n⚠️  [SIN LECTURA AUTOMÁTICA] El paquete cruzó sin lectura de código.")
-        print(f"👉 Escanea o escribe la guía aquí en RPi (Enter vacío = {fallback_id}): ", end="", flush=True)
+        print(
+            f"👉 Escanea o escribe la guía aquí en RPi (tienes {int(timeout_s)}s o Enter = {fallback_id}): ",
+            end="",
+            flush=True,
+        )
 
-        self.manual_event.wait()
+        recibido = self.manual_event.wait(timeout=timeout_s)
 
         with self._lock:
             self.modo_manual = False
             elegido = self.codigo_manual
 
-        if elegido:
+        if recibido and elegido:
             print(f"   ✅ [ESCANEO MANUAL RPi] Código capturado: '{elegido}'")
             return elegido
-        print(f"   ℹ️ [RESPALDO] Usando código autogenerado: '{fallback_id}'")
+        if not recibido:
+            print(f"\n⏱️  [TIMEOUT {int(timeout_s)}s] Sin lectura manual. Enviando como '{fallback_id}'...")
+        else:
+            print(f"   ℹ️ [RESPALDO] Usando código autogenerado: '{fallback_id}'")
         return fallback_id
 
     def cerrar_y_obtener_consenso(self) -> str | None:
