@@ -17,6 +17,8 @@ import gc
 import time
 import json
 import glob
+import struct
+import select
 import threading
 from collections import Counter
 
@@ -98,6 +100,9 @@ class BarcodeCaptureManager:
                 return
 
             if len(limpio) < self.min_len:
+                return
+            # Evitar duplicado si tanto /dev/input como stdin reportan la misma lectura en < 0.35s
+            if self.capturas and self.capturas[-1][1] == limpio and (ahora - self.capturas[-1][0]) < 0.35:
                 return
             # Registrar siempre (esté abierta o en espera) manteniendo últimos 15s
             self.capturas.append((ahora, limpio))
@@ -225,6 +230,76 @@ def hilo_escaner_usb_hid(manager: BarcodeCaptureManager, stop_event: threading.E
             time.sleep(0.1)
 
 
+_HID_KEYMAP = {
+    2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9", 11: "0", 12: "-",
+    16: "Q", 17: "W", 18: "E", 19: "R", 20: "T", 21: "Y", 22: "U", 23: "I", 24: "O", 25: "P",
+    30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L",
+    44: "Z", 45: "X", 46: "C", 47: "V", 48: "B", 49: "N", 50: "M",
+}
+
+
+def hilo_escaner_hid_raw(manager: BarcodeCaptureManager, stop_event: threading.Event):
+    """
+    Lee el escáner USB HID directo desde /dev/input/by-id/*kbd en Linux sin depender
+    de que la terminal tenga el foco del teclado (funciona aunque estés viendo el navegador).
+    """
+    dispositivos = sorted(glob.glob("/dev/input/by-id/*kbd*"))
+    if not dispositivos:
+        return
+    ev_fmt = "llHHI"
+    ev_size = struct.calcsize(ev_fmt)
+    fds = {}
+    buffers = {}
+    shifts = {}
+    for path in dispositivos:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            fds[fd] = path
+            buffers[fd] = ""
+            shifts[fd] = False
+        except Exception as e:
+            print(f"[INFO] No se pudo abrir {path} en modo raw ({e}); usando stdin.")
+
+    if not fds:
+        return
+    print(f"[RPi] Escucha directa HID en segundo plano activa: {list(fds.values())}")
+    try:
+        while not stop_event.is_set():
+            readable, _, _ = select.select(list(fds.keys()), [], [], 0.25)
+            for fd in readable:
+                try:
+                    data = os.read(fd, ev_size * 16)
+                except BlockingIOError:
+                    continue
+                except Exception:
+                    continue
+                for offset in range(0, len(data) - ev_size + 1, ev_size):
+                    _, _, ev_type, code, value = struct.unpack_from(ev_fmt, data, offset)
+                    if ev_type != 1:  # EV_KEY
+                        continue
+                    if code in (42, 54):  # Shift
+                        shifts[fd] = (value != 0)
+                        continue
+                    if value != 1:  # Solo key-down
+                        continue
+                    if code in (28, 96):  # Enter / KP_Enter
+                        codigo = buffers[fd].strip()
+                        buffers[fd] = ""
+                        if codigo:
+                            manager.registrar_codigo(codigo)
+                    elif code in _HID_KEYMAP:
+                        ch = _HID_KEYMAP[code]
+                        if ch == "-" and shifts[fd]:
+                            ch = "_"
+                        buffers[fd] += ch
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+
+
 def enviar_a_azure(payload: dict):
     """Envía la telemetría fusionada (Dimensiones ESP32 + Código USB RPi) a OptiStack Azure."""
     try:
@@ -300,6 +375,10 @@ def main():
         t_scan = threading.Thread(
             target=hilo_escaner_usb_hid, args=(manager, stop_event), daemon=True
         )
+        t_scan_raw = threading.Thread(
+            target=hilo_escaner_hid_raw, args=(manager, stop_event), daemon=True
+        )
+        t_scan_raw.start()
     t_scan.start()
 
     print(f"[RPi] Conectado a ESP32 en {esp_port} ({BAUD_ESP32} bps). Esperando paquetes...\n")
