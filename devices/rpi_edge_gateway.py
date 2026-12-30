@@ -57,7 +57,7 @@ class BarcodeCaptureManager:
     lecturas parciales ("a la mitad") priorizando códigos completos que contengan subcadenas.
     """
 
-    def __init__(self, min_len: int = 6):
+    def __init__(self, min_len: int = 3):
         self._lock = threading.Lock()
         self.min_len = min_len
         self.ventana_activa = False
