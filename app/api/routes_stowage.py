@@ -428,13 +428,14 @@ async def reoptimize_existing_stowage_map(map_id: int, db: Session = Depends(get
     if not existing_pkgs:
         raise HTTPException(status_code=400, detail="No hay paquetes en este mapa para optimizar.")
 
+    real_weights_by_guide = {p.GuideID: round(p.WeightKg, 2) for p in existing_pkgs}
     raw_list = [
         {
             "guide_id": p.GuideID,
             "length_cm": p.LengthCm,
             "width_cm": p.WidthCm,
             "height_cm": p.HeightCm,
-            "weight_kg": p.WeightKg,
+            "weight_kg": round(max(p.WeightKg, (p.LengthCm * p.WidthCm * p.HeightCm) / 6000.0), 2),
             "agency_id": p.TargetAgencyID,
         }
         for p in existing_pkgs
@@ -464,7 +465,7 @@ async def reoptimize_existing_stowage_map(map_id: int, db: Session = Depends(get
                 LengthCm=p["LengthCm"],
                 WidthCm=p["WidthCm"],
                 HeightCm=p["HeightCm"],
-                WeightKg=p["WeightKg"],
+                WeightKg=real_weights_by_guide.get(p["GuideID"], p["WeightKg"]),
                 TargetAgencyID=p["TargetAgencyID"],
                 CoordX=p["CoordX"],
                 CoordY=p["CoordY"],

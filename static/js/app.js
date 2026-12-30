@@ -207,7 +207,7 @@ const OptiStackApp = {
                     if (res.ok) {
                         const data = await res.json();
                         this.applyStowageMapUpdate(data, false);
-                        this.showToast("🤖 ¡Estiba optimizada con éxito por el modelo de IA!");
+                        this.showToast("🤖 ¡Estiba optimizada! Peso ajustado al mayor entre Balanza y Volumétrico (/6000).");
                     } else {
                         let msg = "Error al optimizar con IA";
                         try {
@@ -522,11 +522,19 @@ const OptiStackApp = {
             card.setAttribute("data-pkg-card-id", pkg.PackageID);
             card.style.borderLeftColor = pkg.ColorHex || "#38bdf8";
 
+            const volW = pkg.VolumetricWeightKg !== undefined
+                ? pkg.VolumetricWeightKg
+                : Number(((pkg.LengthCm * pkg.WidthCm * pkg.HeightCm) / 6000).toFixed(2));
+            const realW = pkg.RealWeightKg !== undefined ? pkg.RealWeightKg : pkg.WeightKg;
+            const weightSummary = pkg.SourceDevice === "AI-Reoptimizer"
+                ? `Bal:${realW}kg | Vol:${volW}kg &rarr; <strong>${pkg.WeightKg}kg</strong>`
+                : `${pkg.WeightKg}kg`;
+
             card.innerHTML = `
                 <div class="pkg-feed-meta">
                     <span class="pkg-feed-guide">#${pkg.SequenceOrder} &bull; ${pkg.GuideID}</span>
                     <span class="pkg-feed-sub">
-                        ${pkg.AgencyName || pkg.TargetAgencyID} | ${pkg.LengthCm}&times;${pkg.WidthCm}&times;${pkg.HeightCm}cm | ${pkg.WeightKg}kg
+                        ${pkg.AgencyName || pkg.TargetAgencyID} | ${pkg.LengthCm}&times;${pkg.WidthCm}&times;${pkg.HeightCm}cm | ${weightSummary}
                     </span>
                 </div>
                 <div style="text-align:right; font-family:var(--font-mono); font-size:11px; color:var(--accent-cyan);">
@@ -554,8 +562,22 @@ const OptiStackApp = {
         document.getElementById("insp-seq").textContent = `Secuencia #${pkg.SequenceOrder}`;
         document.getElementById("insp-agency").textContent = `${pkg.AgencyName || pkg.TargetAgencyID} (${pkg.RouteCode || ""})`;
         document.getElementById("insp-zone").textContent = `LIFO Zona ${pkg.ZoneOrder || 1}`;
+        const realW = pkg.RealWeightKg !== undefined ? pkg.RealWeightKg : pkg.WeightKg;
+        const volW = pkg.VolumetricWeightKg !== undefined
+            ? pkg.VolumetricWeightKg
+            : Number(((pkg.LengthCm * pkg.WidthCm * pkg.HeightCm) / 6000).toFixed(2));
         document.getElementById("insp-dims").innerHTML = `${pkg.LengthCm}&times;${pkg.WidthCm}&times;${pkg.HeightCm} cm`;
         document.getElementById("insp-weight").textContent = `${pkg.WeightKg} kg`;
+        const elReal = document.getElementById("insp-real-weight");
+        const elVol = document.getElementById("insp-vol-weight");
+        if (elReal) {
+            elReal.textContent = `${realW} kg`;
+            elReal.style.color = (pkg.SourceDevice === "AI-Reoptimizer" && realW >= volW) ? "var(--accent-emerald)" : "";
+        }
+        if (elVol) {
+            elVol.textContent = `${volW} kg`;
+            elVol.style.color = (pkg.SourceDevice === "AI-Reoptimizer" && volW > realW) ? "var(--accent-emerald)" : "";
+        }
         document.getElementById("insp-coords").textContent = `(${pkg.CoordX}, ${pkg.CoordY}, ${pkg.CoordZ}) cm`;
         document.getElementById("insp-rot").textContent = pkg.RotationState;
     },

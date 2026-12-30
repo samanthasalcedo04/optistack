@@ -35,17 +35,25 @@ def build_stowage_map_response(
         ag_color = ag.ColorHex if ag else "#38BDF8"
 
         pkg_vol_m3 = (pkg.LengthCm * pkg.WidthCm * pkg.HeightCm) / 1_000_000.0
+        real_weight_kg = round(pkg.WeightKg, 2)
+        volumetric_weight_kg = round((pkg.LengthCm * pkg.WidthCm * pkg.HeightCm) / 6000.0, 2)
+        effective_weight_kg = (
+            round(max(real_weight_kg, volumetric_weight_kg), 2)
+            if pkg.SourceDevice == "AI-Reoptimizer"
+            else real_weight_kg
+        )
+
         occupied_vol_m3 += pkg_vol_m3
-        total_weight_kg += pkg.WeightKg
+        total_weight_kg += effective_weight_kg
 
         # Centro geométrico de la caja colocada
         center_x = pkg.CoordX + (pkg.PlacedLengthCm / 2.0)
         center_y = pkg.CoordY + (pkg.PlacedHeightCm / 2.0)
         center_z = pkg.CoordZ + (pkg.PlacedWidthCm / 2.0)
 
-        moment_x += pkg.WeightKg * center_x
-        moment_y += pkg.WeightKg * center_y
-        moment_z += pkg.WeightKg * center_z
+        moment_x += effective_weight_kg * center_x
+        moment_y += effective_weight_kg * center_y
+        moment_z += effective_weight_kg * center_z
 
         if pkg.TargetAgencyID not in agency_stats:
             agency_stats[pkg.TargetAgencyID] = {
@@ -61,7 +69,7 @@ def build_stowage_map_response(
 
         agency_stats[pkg.TargetAgencyID]["package_count"] += 1
         agency_stats[pkg.TargetAgencyID]["total_weight_kg"] = round(
-            agency_stats[pkg.TargetAgencyID]["total_weight_kg"] + pkg.WeightKg, 2
+            agency_stats[pkg.TargetAgencyID]["total_weight_kg"] + effective_weight_kg, 2
         )
         agency_stats[pkg.TargetAgencyID]["total_volume_m3"] = round(
             agency_stats[pkg.TargetAgencyID]["total_volume_m3"] + pkg_vol_m3, 3
@@ -75,7 +83,9 @@ def build_stowage_map_response(
                 LengthCm=pkg.LengthCm,
                 WidthCm=pkg.WidthCm,
                 HeightCm=pkg.HeightCm,
-                WeightKg=pkg.WeightKg,
+                WeightKg=effective_weight_kg,
+                RealWeightKg=real_weight_kg,
+                VolumetricWeightKg=volumetric_weight_kg,
                 TargetAgencyID=pkg.TargetAgencyID,
                 AgencyName=ag_name,
                 RouteCode=ag_route,

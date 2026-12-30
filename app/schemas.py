@@ -113,6 +113,8 @@ class PackageOut(BaseModel):
     WidthCm: float
     HeightCm: float
     WeightKg: float
+    RealWeightKg: float = 0.0
+    VolumetricWeightKg: float = 0.0
     TargetAgencyID: str
     AgencyName: Optional[str] = None
     RouteCode: Optional[str] = None
