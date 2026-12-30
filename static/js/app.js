@@ -624,22 +624,34 @@ const OptiStackApp = {
         const skipBtn = document.getElementById("btn-manual-barcode-skip");
         const submitPending = async (guideId) => {
             if (!this._pendingManualPackage) return;
-            const payload = { ...this._pendingManualPackage, GuideID: guideId };
+            const pkgId = this._pendingManualPackage.PackageID;
             try {
-                const res = await fetch("/api/stowage/telemetry/package", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(payload),
-                });
+                let res;
+                if (pkgId) {
+                    res = await fetch(`/api/stowage/packages/${pkgId}/guide`, {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ GuideID: guideId }),
+                    });
+                } else {
+                    const payload = { ...this._pendingManualPackage, GuideID: guideId };
+                    res = await fetch("/api/stowage/telemetry/package", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                    });
+                    if (res.ok) {
+                        await fetch("/api/stowage/gateway/pending-barcode/resolve", { method: "POST" });
+                    }
+                }
                 if (res.ok) {
                     const data = await res.json();
-                    this.applyStowageMapUpdate(data, true);
-                    await fetch("/api/stowage/gateway/pending-barcode/resolve", { method: "POST" });
+                    this.applyStowageMapUpdate(data, false);
                     this._closeManualBarcodeModal();
-                    this.showToast(`✅ Paquete ${guideId} estibado en el visor 3D`);
+                    this.showToast(`✅ Guía actualizada a ${guideId} en el visor 3D`);
                 } else {
                     const err = await res.json();
-                    this.showToast(err.detail || "Error registrando paquete", "error");
+                    this.showToast(err.detail || "Error actualizando guía", "error");
                 }
             } catch (_) {
                 this.showToast("Error de conexión al guardar guía manual", "error");
@@ -655,9 +667,12 @@ const OptiStackApp = {
         }
         if (skipBtn) {
             skipBtn.addEventListener("click", async () => {
-                if (this._pendingManualPackage) {
-                    await submitPending(this._pendingManualPackage.GuideID || "GUIA-AUTO-0001");
-                }
+                const fallbackId = this._pendingManualPackage?.GuideID || "GUIA-AUTO";
+                try {
+                    await fetch("/api/stowage/gateway/pending-barcode/resolve", { method: "POST" });
+                } catch (_) {}
+                this._closeManualBarcodeModal();
+                this.showToast(`ℹ️ Paquete conservado como ${fallbackId}`);
             });
         }
 

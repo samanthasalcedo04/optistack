@@ -448,19 +448,16 @@ def main():
                                         payload[dim_key] = 10.0
 
                                 codigo_usb = manager.cerrar_y_obtener_consenso()
-                                enviar_desde_rpi = True
                                 if codigo_usb:
                                     payload["GuideID"] = codigo_usb
                                 elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
-                                    res_manual = manager.esperar_escaneo_manual(payload)
-                                    if res_manual is None:
-                                        enviar_desde_rpi = False
-                                    else:
-                                        payload["GuideID"] = res_manual
+                                    print(
+                                        f"⚠️  [RPi] Sin lectura automática; enviando '{payload['GuideID']}' "
+                                        "a Azure para estiba inmediata y captura manual en HMI..."
+                                    )
 
-                                if enviar_desde_rpi:
-                                    print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
-                                    enviar_a_azure(payload)
+                                print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
+                                enviar_a_azure(payload)
                                 # Limpiar paquete de memoria inmediatamente tras enviarlo a la nube
                                 del payload
                                 manager.capturas.clear()

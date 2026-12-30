@@ -236,6 +236,16 @@ async def ingest_package_telemetry(payload: TelemetryPackageIn, db: Session = De
             "stowage_map": full_out.model_dump(mode="json"),
         }
     )
+
+    if guide_id.startswith("GUIA-AUTO-") and latest_pkg_dict:
+        _PENDING_BARCODE_STATE["pending"] = latest_pkg_dict
+        await ws_manager.broadcast_json(
+            {
+                "event": "MANUAL_BARCODE_REQUIRED",
+                "package": latest_pkg_dict,
+            }
+        )
+
     return full_out
 
 
@@ -546,6 +556,55 @@ async def resolve_pending_barcode():
     _PENDING_BARCODE_STATE["pending"] = None
     await ws_manager.broadcast_json({"event": "MANUAL_BARCODE_RESOLVED"})
     return _PENDING_BARCODE_STATE
+
+
+@router.patch("/packages/{package_id}/guide", response_model=StowageMapFullOut)
+async def update_package_guide(
+    package_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+):
+    """Actualiza el GuideID de un paquete ya estibado (ej. tras captura manual en HMI)."""
+    guide_id = str(payload.get("GuideID") or "").strip()
+    if not guide_id:
+        raise HTTPException(status_code=400, detail="Debe ingresar un número de guía válido.")
+
+    pkg = db.query(PackageData).filter(PackageData.PackageID == package_id).first()
+    if not pkg:
+        raise HTTPException(status_code=404, detail="Paquete no encontrado.")
+
+    dup = (
+        db.query(PackageData)
+        .filter(
+            PackageData.StowageMapID == pkg.StowageMapID,
+            PackageData.GuideID == guide_id,
+            PackageData.PackageID != package_id,
+        )
+        .first()
+    )
+    if dup:
+        raise HTTPException(
+            status_code=409,
+            detail=f"La guía '{guide_id}' ya existe en este mapa de estiba.",
+        )
+
+    pkg.GuideID = guide_id
+    db.commit()
+
+    sm = db.query(StowageMap).filter(StowageMap.StowageMapID == pkg.StowageMapID).first()
+    db.refresh(sm)
+    full_out = build_stowage_map_response(sm, _get_agencies_dict(db))
+
+    _PENDING_BARCODE_STATE["pending"] = None
+    await ws_manager.broadcast_json(
+        {
+            "event": "STOWAGE_MAP_SWITCHED",
+            "stowage_map": full_out.model_dump(mode="json"),
+        }
+    )
+    await ws_manager.broadcast_json({"event": "MANUAL_BARCODE_RESOLVED"})
+    return full_out
+
 
 
 
