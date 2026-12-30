@@ -320,6 +320,9 @@ def main():
     buffer_rx_escaner  = [""]
     buffer_tara_vacio  = []
 
+    def pasos_multiplo(cm):
+        return (int(cm / CM_POR_PASO) // PASOS_POR_CICLO) * PASOS_POR_CICLO
+
     contador_paquete = 1
     ciclos = 0
     banda_habilitada = True
@@ -379,23 +382,6 @@ def main():
             if dist_H > 0.0 and dist_H <= (BASE_ALTURA_CM - UMBRAL_DETECCION) and len(alturas_acumuladas) < 120:
                 alturas_acumuladas.append(BASE_ALTURA_CM - dist_H)
 
-            # Micro-pausas estáticas a los 12, 18 y 24 cm de longitud (6 muestras cada una)
-            if pasos_en_paquete in (int(12.0 / CM_POR_PASO), int(18.0 / CM_POR_PASO), int(24.0 / CM_POR_PASO)):
-                muestras_pausa = pesar_estatico_pausa(6)
-                if muestras_pausa:
-                    pesos_acumulados.extend(muestras_pausa)
-                    muestras_pausa.sort()
-                    med_p = muestras_pausa[len(muestras_pausa) // 2]
-                    pesos_estaticos.append(med_p)
-                    print("   [PAUSA {:.0f}cm] ({} muestras) Mediana: {:.1f} g".format(
-                        pasos_en_paquete * CM_POR_PASO, len(muestras_pausa), med_p))
-
-            # Captura continua en 10Hz
-            t_wait = 60 if (ciclos % 2 == 0) else 1
-            p = medir_peso_g(timeout_ms=t_wait)
-            if p is not None and p > PESO_MIN_G and len(pesos_acumulados) < 180:
-                pesos_acumulados.append(p)
-
             if ciclos % 4 == 0 and len(anchos_acumulados) < 120:
                 w = medir_ancho_cm()
                 if w is not None:
@@ -415,12 +401,12 @@ def main():
             pasos_reales = max(0, pasos_en_paquete - (LECTURAS_VACIO_PARA_CERRAR * PASOS_POR_CICLO))
             longitud_cm = round(pasos_reales * CM_POR_PASO, 1)
 
-            print("[TRÁNSITO] Completando recorrido sobre báscula y ancho...")
-            pasos_min_extra = int(20.0 / CM_POR_PASO)
-            pasos_max_extra = int(35.0 / CM_POR_PASO)
+            print("[TRÁNSITO] Avanzando hacia la báscula (~30 cm) y ancho...")
+            pasos_min_extra = pasos_multiplo(35.0)
+            pasos_max_extra = pasos_multiplo(45.0)
             avanzado = 0
             peso_vivo = 999.0
-            puntos_pausa = (int(2.0 / CM_POR_PASO), int(6.0 / CM_POR_PASO), int(10.0 / CM_POR_PASO))
+            puntos_pausa = (pasos_multiplo(26.0), pasos_multiplo(30.0), pasos_multiplo(34.0))
 
             while avanzado < pasos_min_extra or (avanzado < pasos_max_extra and peso_vivo > 80.0):
                 dar_pasos(PASOS_POR_CICLO, DELAY_US)
@@ -436,11 +422,11 @@ def main():
                         peso_vivo = med_p
                         print("   -> [PAUSA {:.1f}cm] ({} muestras) Mediana: {:.1f} g".format(
                             avanzado * CM_POR_PASO, len(muestras_pausa), med_p))
-                else:
+                elif avanzado >= pasos_multiplo(22.0):
                     p = medir_peso_g(timeout_ms=110)
                     if p is not None:
                         peso_vivo = p
-                        if p > PESO_MIN_G:
+                        if p > PESO_MIN_G and len(pesos_acumulados) < 180:
                             pesos_acumulados.append(p)
 
                 if avanzado % (PASOS_POR_CICLO * 2) == 0:

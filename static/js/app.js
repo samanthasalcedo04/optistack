@@ -575,9 +575,10 @@ const OptiStackApp = {
 
         this.ws = new WebSocket(wsUrl);
 
-        this.ws.onopen = () => {
+        this.ws.onopen = async () => {
             if (dot) dot.classList.remove("disconnected");
             if (txt) txt.textContent = "Telemetría Live (WS)";
+            await this._checkPendingManualBarcode();
         };
 
         this.ws.onmessage = async (event) => {
@@ -591,6 +592,13 @@ const OptiStackApp = {
                 ) {
                     if (msg.stowage_map) {
                         this.applyStowageMapUpdate(msg.stowage_map, msg.event === "PACKAGE_INGESTED");
+                    }
+                    if (
+                        msg.event === "PACKAGE_INGESTED" &&
+                        msg.latest_package &&
+                        String(msg.latest_package.GuideID || "").startsWith("GUIA-AUTO-")
+                    ) {
+                        this._openManualBarcodeModal(msg.latest_package);
                     }
                 } else if (msg.event === "TRUCK_CATALOG_UPDATED") {
                     await window.TrucksCRUDModule.loadTrucks();
@@ -619,7 +627,22 @@ const OptiStackApp = {
 
     _pendingManualPackage: null,
 
+    async _checkPendingManualBarcode() {
+        if (this._pendingManualPackage) return;
+        try {
+            const res = await fetch("/api/stowage/gateway/pending-barcode");
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data && data.pending && !this._pendingManualPackage) {
+                this._openManualBarcodeModal(data.pending);
+            }
+        } catch (_) {}
+    },
+
     _setupManualBarcodeModal() {
+        if (!this._pendingPollTimer) {
+            this._pendingPollTimer = setInterval(() => this._checkPendingManualBarcode(), 3000);
+        }
         const form = document.getElementById("form-manual-barcode");
         const skipBtn = document.getElementById("btn-manual-barcode-skip");
         const submitPending = async (guideId) => {
