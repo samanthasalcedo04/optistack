@@ -56,8 +56,8 @@ CMD_SCAN_TRIGGER = b'\x7E\x00\x08\x01\x00\x02\x01\xAB\xCD'
 # PARÁMETROS MECÁNICOS Y CALIBRACIÓN
 # =====================================================================
 STEPS_PER_REV = 3200
-CM_POR_REV    = 6.4
-CM_POR_PASO   = CM_POR_REV / STEPS_PER_REV  # 0.0020 cm por paso
+CM_POR_REV    = 4.36       # Calibrado: 6.4 * (21.0 / 30.8) = 4.36 cm por vuelta
+CM_POR_PASO   = CM_POR_REV / STEPS_PER_REV  # ~0.0013625 cm por paso
 
 DELAY_US        = 500
 PASOS_POR_CICLO = 50       # ~0.10 cm de avance por ciclo del bucle
@@ -384,7 +384,9 @@ def main():
                 muestras_pausa = pesar_estatico_pausa(6)
                 if muestras_pausa:
                     pesos_acumulados.extend(muestras_pausa)
-                    med_p = sorted(muestras_pausa)[len(muestras_pausa) // 2]
+                    muestras_pausa.sort()
+                    med_p = muestras_pausa[len(muestras_pausa) // 2]
+                    pesos_estaticos.append(med_p)
                     print("   [PAUSA {:.0f}cm] ({} muestras) Mediana: {:.1f} g".format(
                         pasos_en_paquete * CM_POR_PASO, len(muestras_pausa), med_p))
 
@@ -428,7 +430,9 @@ def main():
                     muestras_pausa = pesar_estatico_pausa(6)
                     if muestras_pausa:
                         pesos_acumulados.extend(muestras_pausa)
-                        med_p = sorted(muestras_pausa)[len(muestras_pausa) // 2]
+                        muestras_pausa.sort()
+                        med_p = muestras_pausa[len(muestras_pausa) // 2]
+                        pesos_estaticos.append(med_p)
                         peso_vivo = med_p
                         print("   -> [PAUSA {:.1f}cm] ({} muestras) Mediana: {:.1f} g".format(
                             avanzado * CM_POR_PASO, len(muestras_pausa), med_p))
@@ -467,18 +471,17 @@ def main():
             else:
                 ancho_cm = 0.0
 
-            # Peso (P) - Meseta superior calculada sobre TODAS las muestras (estáticas + continuas)
+            # Peso (P) - Priorizar micro-pausas estáticas (sin vibración del motor)
             peso_final_g = 0.0
-            if pesos_acumulados:
+            if pesos_estaticos:
+                pesos_estaticos.sort()
+                # Tomar la mediana de las 2 pausas más altas (cuando el paquete está centrado en la báscula)
+                top_est = pesos_estaticos[-2:] if len(pesos_estaticos) >= 2 else pesos_estaticos
+                peso_final_g = round(sum(top_est) / len(top_est), 1)
+            elif pesos_acumulados:
                 pesos_acumulados.sort()
-                idx_p95 = min(int(len(pesos_acumulados) * 0.95), len(pesos_acumulados) - 1)
-                pico_real = pesos_acumulados[idx_p95]
-                meseta = [p for p in pesos_acumulados if (0.85 * pico_real) <= p <= (1.08 * pico_real)]
-                if meseta:
-                    meseta.sort()
-                    peso_final_g = round(meseta[len(meseta) // 2], 1)
-                else:
-                    peso_final_g = round(pico_real, 1)
+                mitad_sup = pesos_acumulados[len(pesos_acumulados) // 2:]
+                peso_final_g = round(mitad_sup[len(mitad_sup) // 2], 1)
 
             peso_kg = round(peso_final_g / 1000.0, 3)
 
