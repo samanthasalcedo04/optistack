@@ -237,15 +237,6 @@ async def ingest_package_telemetry(payload: TelemetryPackageIn, db: Session = De
         }
     )
 
-    if guide_id.startswith("GUIA-AUTO-") and latest_pkg_dict:
-        _PENDING_BARCODE_STATE["pending"] = latest_pkg_dict
-        await ws_manager.broadcast_json(
-            {
-                "event": "MANUAL_BARCODE_REQUIRED",
-                "package": latest_pkg_dict,
-            }
-        )
-
     return full_out
 
 
