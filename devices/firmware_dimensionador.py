@@ -401,12 +401,12 @@ def main():
             pasos_reales = max(0, pasos_en_paquete - (LECTURAS_VACIO_PARA_CERRAR * PASOS_POR_CICLO))
             longitud_cm = round(pasos_reales * CM_POR_PASO, 1)
 
-            print("[TRÁNSITO] Avanzando hacia la báscula (~30 cm) y ancho...")
-            pasos_min_extra = pasos_multiplo(35.0)
-            pasos_max_extra = pasos_multiplo(45.0)
+            print("[TRÁNSITO] Avanzando hacia la báscula (4, 8 y 12 cm) y ancho...")
+            pasos_min_extra = pasos_multiplo(16.0)
+            pasos_max_extra = pasos_multiplo(24.0)
             avanzado = 0
             peso_vivo = 999.0
-            puntos_pausa = (pasos_multiplo(26.0), pasos_multiplo(30.0), pasos_multiplo(34.0))
+            puntos_pausa = (pasos_multiplo(4.0), pasos_multiplo(8.0), pasos_multiplo(12.0))
 
             while avanzado < pasos_min_extra or (avanzado < pasos_max_extra and peso_vivo > 80.0):
                 dar_pasos(PASOS_POR_CICLO, DELAY_US)
@@ -422,7 +422,7 @@ def main():
                         peso_vivo = med_p
                         print("   -> [PAUSA {:.1f}cm] ({} muestras) Mediana: {:.1f} g".format(
                             avanzado * CM_POR_PASO, len(muestras_pausa), med_p))
-                elif avanzado >= pasos_multiplo(22.0):
+                elif avanzado >= pasos_multiplo(2.0):
                     p = medir_peso_g(timeout_ms=110)
                     if p is not None:
                         peso_vivo = p
