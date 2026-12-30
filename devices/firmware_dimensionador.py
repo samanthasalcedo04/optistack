@@ -64,8 +64,8 @@ PASOS_POR_CICLO = 50       # ~0.10 cm de avance por ciclo del bucle
 
 UMBRAL_DETECCION = 3.0     # Elevación mínima (cm) sobre la banda para detectar caja
 
-# Calibración de Peso HX711 (ajustado con paquete de 850g repetible en main.py: 5.63 * 5595 / 850 = 37.06)
-FACTOR_ESCALA = 37.06
+# Calibración de Peso HX711 (calibrado @4/8/12cm sobre báscula con 850g: delta=17084 / 850 = 20.1)
+FACTOR_ESCALA = 20.1
 TARA_CERO     = 0.0
 TARA_LISTA    = False
 PESO_MIN_G    = 5.0
@@ -255,7 +255,8 @@ def autocalibrar_estacion():
     print("\n[CALIBRACIÓN] Mantenga el túnel y la banda completamente vacíos...")
     time.sleep(1.0)
 
-    # 1. Calibrar Tara Báscula
+    # 1. Calibrar Tara Báscula (mover brevemente la banda vacía para asentar tensión de lona)
+    dar_pasos(4000)
     acum = 0.0
     validas = 0
     t0 = time.ticks_ms()
@@ -325,6 +326,7 @@ def main():
 
     contador_paquete = 1
     ciclos = 0
+    ciclos_sin_paquete = 0
     banda_habilitada = True
 
     while True:
@@ -359,6 +361,10 @@ def main():
                 if consecutivos_paquete >= LECTURAS_ENTRADA_CONFIRMAR and not paquete_activo:
                     gc.collect()
                     paquete_activo = True
+                    ciclos_sin_paquete = 0
+                    if len(buffer_tara_vacio) >= 4:
+                        t_ord = sorted(buffer_tara_vacio)
+                        TARA_CERO = t_ord[len(t_ord) // 2]
                     # Compensar los pasos de confirmación de entrada
                     pasos_en_paquete = LECTURAS_ENTRADA_CONFIRMAR * PASOS_POR_CICLO
                     alturas_acumuladas = [altura_calc]
@@ -369,10 +375,19 @@ def main():
                     buffer_rx_escaner[0] = ""
                     limpiar_escaner()
                     activar_escaner()
-                    print(">> [PAQUETE #{} DETECTADO] Midiendo dimensiones y escaneando código...".format(contador_paquete))
+                    print(">> [PAQUETE #{} DETECTADO] (Tara dinámica={:.0f}) Midiendo...".format(
+                        contador_paquete, TARA_CERO))
             else:
                 if paquete_activo:
                     consecutivos_vacio += 1
+                else:
+                    ciclos_sin_paquete += 1
+                    if ciclos_sin_paquete > 25 and ciclos % 8 == 0:
+                        r_vacio = leer_raw_hx711_bloqueante(timeout_ms=10)
+                        if r_vacio is not None:
+                            buffer_tara_vacio.append(r_vacio)
+                            if len(buffer_tara_vacio) > 12:
+                                buffer_tara_vacio.pop(0)
                 consecutivos_paquete = 0
 
         # 3. Acumular mediciones mientras el paquete cruza
@@ -509,11 +524,14 @@ def main():
             # Reset y liberación de RAM en ESP32
             consecutivos_vacio = 0
             consecutivos_paquete = 0
+            ciclos_sin_paquete = 0
             pasos_en_paquete = 0
             alturas_acumuladas = []
             anchos_acumulados  = []
             pesos_acumulados   = []
+            pesos_estaticos    = []
             codigos_acumulados = []
+            buffer_tara_vacio  = []
             buffer_rx_escaner[0] = ""
             gc.collect()
 
