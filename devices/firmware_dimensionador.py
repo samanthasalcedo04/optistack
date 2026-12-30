@@ -64,8 +64,8 @@ PASOS_POR_CICLO = 50       # ~0.10 cm de avance por ciclo del bucle
 
 UMBRAL_DETECCION = 3.0     # Elevación mínima (cm) sobre la banda para detectar caja
 
-# Calibración de Peso HX711 (calibrado @4/8/12cm sobre báscula con 850g: delta=17084 / 850 = 20.1)
-FACTOR_ESCALA = 20.1
+# Calibración de Peso HX711
+FACTOR_ESCALA = 37.06
 TARA_CERO     = 0.0
 TARA_LISTA    = False
 PESO_MIN_G    = 5.0
@@ -128,14 +128,12 @@ def medir_peso_g(timeout_ms=30):
 def pesar_estatico_pausa(n_lecturas=6):
     """Detiene momentáneamente la banda para liberar tensión de la lona y toma múltiples lecturas."""
     STEP_PIN.value(0)
-    time.sleep_ms(120)
+    time.sleep_ms(140)
     lecturas = []
     for _ in range(n_lecturas):
-        p = medir_peso_g(timeout_ms=120)
-        if p is not None and p > PESO_MIN_G:
+        p = medir_peso_g(timeout_ms=140)
+        if p is not None:
             lecturas.append(p)
-    if not lecturas:
-        return []
     return lecturas
 
 # =====================================================================
@@ -362,9 +360,6 @@ def main():
                     gc.collect()
                     paquete_activo = True
                     ciclos_sin_paquete = 0
-                    if len(buffer_tara_vacio) >= 4:
-                        t_ord = sorted(buffer_tara_vacio)
-                        TARA_CERO = t_ord[len(t_ord) // 2]
                     # Compensar los pasos de confirmación de entrada
                     pasos_en_paquete = LECTURAS_ENTRADA_CONFIRMAR * PASOS_POR_CICLO
                     alturas_acumuladas = [altura_calc]
@@ -375,19 +370,13 @@ def main():
                     buffer_rx_escaner[0] = ""
                     limpiar_escaner()
                     activar_escaner()
-                    print(">> [PAQUETE #{} DETECTADO] (Tara dinámica={:.0f}) Midiendo...".format(
+                    print(">> [PAQUETE #{} DETECTADO] (Tara={:.0f}) Midiendo...".format(
                         contador_paquete, TARA_CERO))
             else:
                 if paquete_activo:
                     consecutivos_vacio += 1
                 else:
                     ciclos_sin_paquete += 1
-                    if ciclos_sin_paquete > 25 and ciclos % 8 == 0:
-                        r_vacio = leer_raw_hx711_bloqueante(timeout_ms=10)
-                        if r_vacio is not None:
-                            buffer_tara_vacio.append(r_vacio)
-                            if len(buffer_tara_vacio) > 12:
-                                buffer_tara_vacio.pop(0)
                 consecutivos_paquete = 0
 
         # 3. Acumular mediciones mientras el paquete cruza

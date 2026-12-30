@@ -339,18 +339,20 @@ def main():
     stop_event = threading.Event()
 
     if scanner_port:
-        t_scan = threading.Thread(
+        t_scan_ser = threading.Thread(
             target=hilo_escaner_usb_serial, args=(scanner_port, manager, stop_event), daemon=True
         )
-    else:
-        t_scan = threading.Thread(
-            target=hilo_escaner_usb_hid, args=(manager, stop_event), daemon=True
-        )
-        t_scan_raw = threading.Thread(
-            target=hilo_escaner_hid_raw, args=(manager, stop_event), daemon=True
-        )
-        t_scan_raw.start()
+        t_scan_ser.start()
+
+    # Siempre escuchar terminal (stdin) y teclado HID raw para escáner HID y captura manual en RPi
+    t_scan = threading.Thread(
+        target=hilo_escaner_usb_hid, args=(manager, stop_event), daemon=True
+    )
     t_scan.start()
+    t_scan_raw = threading.Thread(
+        target=hilo_escaner_hid_raw, args=(manager, stop_event), daemon=True
+    )
+    t_scan_raw.start()
 
     print(f"[RPi] Conectado a ESP32 en {esp_port} ({BAUD_ESP32} bps). Esperando paquetes...\n")
 
@@ -411,8 +413,8 @@ def main():
 
                                 payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
                                 payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
-                                if float(payload.get("WeightKg", 0)) <= 0.0:
-                                    payload["WeightKg"] = 0.01
+                                if float(payload.get("WeightKg", 0)) <= 0.1:
+                                    payload["WeightKg"] = 0.15
                                 # Evitar rechazo HTTP 422 si un sensor lateral falla momentáneamente (0.0)
                                 for dim_key in ("LengthCm", "WidthCm", "HeightCm"):
                                     if float(payload.get(dim_key, 0)) <= 1.0:
