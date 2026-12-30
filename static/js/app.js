@@ -15,6 +15,7 @@ const OptiStackApp = {
         this._setup3DViewer();
         this._setupToolbarAndSliders();
         this._setupTelemetryActions();
+        this._setupManualBarcodeModal();
 
         window.TrucksCRUDModule.init();
         window.AgenciesCRUDModule.init();
@@ -601,6 +602,10 @@ const OptiStackApp = {
                     this._syncBeltBtn(!!msg.belt_running);
                 } else if (msg.event === "AI_BATCH_STOWAGE_OPTIMIZED" && msg.stowage_map) {
                     this.applyStowageMapUpdate(msg.stowage_map, false);
+                } else if (msg.event === "MANUAL_BARCODE_REQUIRED" && msg.package) {
+                    this._openManualBarcodeModal(msg.package);
+                } else if (msg.event === "MANUAL_BARCODE_RESOLVED") {
+                    this._closeManualBarcodeModal();
                 }
             } catch (_) {}
         };
@@ -610,6 +615,79 @@ const OptiStackApp = {
             if (txt) txt.textContent = "Reconectando WS...";
             setTimeout(() => this._connectWebSocket(), 3000);
         };
+    },
+
+    _pendingManualPackage: null,
+
+    _setupManualBarcodeModal() {
+        const form = document.getElementById("form-manual-barcode");
+        const skipBtn = document.getElementById("btn-manual-barcode-skip");
+        const submitPending = async (guideId) => {
+            if (!this._pendingManualPackage) return;
+            const payload = { ...this._pendingManualPackage, GuideID: guideId };
+            try {
+                const res = await fetch("/api/stowage/telemetry/package", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                });
+                if (res.ok) {
+                    const data = await res.json();
+                    this.applyStowageMapUpdate(data, true);
+                    await fetch("/api/stowage/gateway/pending-barcode/resolve", { method: "POST" });
+                    this._closeManualBarcodeModal();
+                    this.showToast(`✅ Paquete ${guideId} estibado en el visor 3D`);
+                } else {
+                    const err = await res.json();
+                    this.showToast(err.detail || "Error registrando paquete", "error");
+                }
+            } catch (_) {
+                this.showToast("Error de conexión al guardar guía manual", "error");
+            }
+        };
+
+        if (form) {
+            form.addEventListener("submit", async (e) => {
+                e.preventDefault();
+                const val = document.getElementById("inp-manual-barcode").value.trim();
+                if (val) await submitPending(val);
+            });
+        }
+        if (skipBtn) {
+            skipBtn.addEventListener("click", async () => {
+                if (this._pendingManualPackage) {
+                    await submitPending(this._pendingManualPackage.GuideID || "GUIA-AUTO-0001");
+                }
+            });
+        }
+
+        // Consultar si ya había un paquete pendiente al abrir la página
+        fetch("/api/stowage/gateway/pending-barcode")
+            .then((r) => (r.ok ? r.json() : null))
+            .then((d) => { if (d && d.pending) this._openManualBarcodeModal(d.pending); })
+            .catch(() => {});
+    },
+
+    _openManualBarcodeModal(pkg) {
+        this._pendingManualPackage = pkg;
+        const modal = document.getElementById("modal-manual-barcode");
+        const fallback = document.getElementById("manual-barcode-fallback");
+        const dims = document.getElementById("manual-barcode-dims");
+        const inp = document.getElementById("inp-manual-barcode");
+        if (!modal) return;
+        if (fallback) fallback.textContent = pkg.GuideID || "GUIA-AUTO";
+        if (dims) {
+            dims.textContent = `Medidas: ${pkg.LengthCm}×${pkg.WidthCm}×${pkg.HeightCm} cm | Peso: ${pkg.WeightKg} kg. Escanea o escribe la guía:`;
+        }
+        if (inp) inp.value = "";
+        modal.style.display = "flex";
+        setTimeout(() => { if (inp) inp.focus(); }, 80);
+    },
+
+    _closeManualBarcodeModal() {
+        this._pendingManualPackage = null;
+        const modal = document.getElementById("modal-manual-barcode");
+        if (modal) modal.style.display = "none";
     },
 
     showToast(message, type = "info") {

@@ -515,3 +515,37 @@ async def set_gateway_belt_command(payload: dict):
     return _GATEWAY_BELT_STATE
 
 
+# =====================================================================
+# SOLICITUD DE ESCANEO MANUAL EN INTERFAZ WEB HMI
+# =====================================================================
+_PENDING_BARCODE_STATE: dict = {"pending": None}
+
+
+@router.get("/gateway/pending-barcode")
+async def get_pending_barcode():
+    """Devuelve el paquete pendiente de código manual (o None si ya fue resuelto)."""
+    return _PENDING_BARCODE_STATE
+
+
+@router.post("/gateway/pending-barcode")
+async def set_pending_barcode(payload: dict):
+    """Registra un paquete sin lectura automática y notifica a la HMI web."""
+    _PENDING_BARCODE_STATE["pending"] = payload
+    await ws_manager.broadcast_json(
+        {
+            "event": "MANUAL_BARCODE_REQUIRED",
+            "package": payload,
+        }
+    )
+    return _PENDING_BARCODE_STATE
+
+
+@router.post("/gateway/pending-barcode/resolve")
+async def resolve_pending_barcode():
+    """Marca como resuelta la solicitud de código manual y cierra el modal en la HMI."""
+    _PENDING_BARCODE_STATE["pending"] = None
+    await ws_manager.broadcast_json({"event": "MANUAL_BARCODE_RESOLVED"})
+    return _PENDING_BARCODE_STATE
+
+
+

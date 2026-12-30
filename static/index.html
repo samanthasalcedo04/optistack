@@ -544,6 +544,29 @@
         </div>
     </section>
 
+    <!-- Modal de Escaneo Manual de Código de Barras (Cuando el túnel no lo detectó) -->
+    <div id="modal-manual-barcode" style="display:none; position:fixed; inset:0; background:rgba(7,13,25,0.82); backdrop-filter:blur(6px); z-index:9998; align-items:center; justify-content:center; padding:16px;">
+        <div class="crud-card" style="max-width:440px; width:100%; border-color:var(--status-warning);">
+            <div class="crud-card-title" style="color:var(--status-warning);">
+                <span>⚠️ Escaneo Manual Requerido</span>
+                <span class="brand-badge" id="manual-barcode-fallback">GUIA-AUTO</span>
+            </div>
+            <p class="crud-card-desc" id="manual-barcode-dims" style="margin-bottom:12px;">
+                Paquete medido sin código automático. Escanea o escribe el número de guía:
+            </p>
+            <form id="form-manual-barcode" class="crud-form">
+                <div class="form-group">
+                    <label>Número de Guía / Código de Barras</label>
+                    <input type="text" class="hmi-input" id="inp-manual-barcode" placeholder="Escanea o escribe el código aquí..." autocomplete="off" required />
+                </div>
+                <div style="display:flex; gap:10px; margin-top:4px;">
+                    <button type="submit" class="btn btn-emerald" style="flex:1;">✅ Guardar y Estibar</button>
+                    <button type="button" class="btn btn-outline" id="btn-manual-barcode-skip">Usar Auto</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Contenedor de Notificaciones Toast -->
     <div id="toast-container" class="toast-container"></div>
 

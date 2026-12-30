@@ -35,6 +35,10 @@ OPTISTACK_COMMAND_URL = os.getenv(
     "OPTISTACK_COMMAND_URL",
     "https://app-optistack-1086.azurewebsites.net/api/stowage/gateway/command",
 )
+OPTISTACK_PENDING_URL = os.getenv(
+    "OPTISTACK_PENDING_URL",
+    "https://app-optistack-1086.azurewebsites.net/api/stowage/gateway/pending-barcode",
+)
 DEFAULT_AGENCY_ID = os.getenv("OPTISTACK_DEFAULT_AGENCY", "AG-TRU-01")
 
 # Puertos USB en Raspberry Pi Linux (si se dejan en None, los autodetecta)
@@ -100,20 +104,55 @@ class BarcodeCaptureManager:
             self.capturas = [(ts, c) for (ts, c) in self.capturas if (ahora - ts) <= 15.0]
             print(f"   🏷️ [RPi USB Scanner] Captura ({len(limpio)} chars): {limpio}")
 
-    def esperar_escaneo_manual(self, fallback_id: str) -> str:
-        """Pide escaneo/ingreso manual al final si no se logró capturar el código en movimiento."""
+    def esperar_escaneo_manual(self, payload: dict) -> str | None:
+        """
+        Notifica a la interfaz Web HMI para abrir el modal de escaneo manual y espera
+        a que el operador escanee/ingrese la guía ya sea en la Web HMI o en la terminal RPi.
+        Retorna None si ya fue enviado directamente desde la Web HMI.
+        """
+        fallback_id = payload["GuideID"]
         with self._lock:
             self.modo_manual = True
             self.codigo_manual = None
             self.manual_event.clear()
 
-        print("\n⚠️  [SIN LECTURA AUTOMÁTICA] El paquete cruzó sin lectura de código.")
-        print(f"👉 Escanea el código MANUALMENTE ahora (o escribe la guía + Enter | Enter vacío = {fallback_id}): ", end="", flush=True)
+        notificado_web = False
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                r = client.post(OPTISTACK_PENDING_URL, json=payload)
+                notificado_web = r.status_code == 200
+        except Exception:
+            pass
 
-        self.manual_event.wait()
+        print("\n⚠️  [SIN LECTURA AUTOMÁTICA] El paquete cruzó sin lectura de código.")
+        if notificado_web:
+            print("🌐 [HMI WEB] Modal abierto en https://app-optistack-1086.azurewebsites.net")
+        print(f"👉 Escanea en la Web HMI o aquí en RPi (Enter vacío = {fallback_id}): ", end="", flush=True)
+
+        while not self.manual_event.wait(timeout=1.0):
+            if notificado_web:
+                try:
+                    with httpx.Client(timeout=3.0) as client:
+                        resp = client.get(OPTISTACK_PENDING_URL)
+                        if resp.status_code == 200 and resp.json().get("pending") is None:
+                            with self._lock:
+                                self.modo_manual = False
+                            print("\n   ✅ [RESUELTO DESDE HMI WEB] Paquete ya estibado desde la interfaz web.")
+                            return None
+                except Exception:
+                    pass
+
         with self._lock:
             self.modo_manual = False
             elegido = self.codigo_manual
+
+        if notificado_web:
+            try:
+                with httpx.Client(timeout=3.0) as client:
+                    client.post(OPTISTACK_PENDING_URL + "/resolve")
+            except Exception:
+                pass
+
         if elegido:
             print(f"   ✅ [ESCANEO MANUAL] Código capturado: '{elegido}'")
             return elegido
@@ -320,12 +359,6 @@ def main():
                                     print("[WARN] JSON inválido recibido desde ESP32.")
                                     continue
 
-                                codigo_usb = manager.cerrar_y_obtener_consenso()
-                                if codigo_usb:
-                                    payload["GuideID"] = codigo_usb
-                                elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
-                                    payload["GuideID"] = manager.esperar_escaneo_manual(payload["GuideID"])
-
                                 payload.setdefault("TargetAgencyID", DEFAULT_AGENCY_ID)
                                 payload["SourceDevice"] = "RPi-USB-Gateway+ESP32"
                                 if float(payload.get("WeightKg", 0)) <= 0.0:
@@ -335,8 +368,20 @@ def main():
                                     if float(payload.get(dim_key, 0)) <= 1.0:
                                         payload[dim_key] = 10.0
 
-                                print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
-                                enviar_a_azure(payload)
+                                codigo_usb = manager.cerrar_y_obtener_consenso()
+                                enviar_desde_rpi = True
+                                if codigo_usb:
+                                    payload["GuideID"] = codigo_usb
+                                elif str(payload.get("GuideID", "")).startswith("GUIA-AUTO-"):
+                                    res_manual = manager.esperar_escaneo_manual(payload)
+                                    if res_manual is None:
+                                        enviar_desde_rpi = False
+                                    else:
+                                        payload["GuideID"] = res_manual
+
+                                if enviar_desde_rpi:
+                                    print(f"📦 [FUSIÓN RPi] Enviando a Azure: {json.dumps(payload)}")
+                                    enviar_a_azure(payload)
                                 # Limpiar paquete de memoria inmediatamente tras enviarlo a la nube
                                 del payload
                                 manager.capturas.clear()
